@@ -1,0 +1,2282 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="Monte cartões de mapa de território rural de 14,5 × 9 cm desenhando sobre o print do mapa, imprima em A4 a 100% e compartilhe a biblioteca em arquivo JSON." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='18' fill='%23cfe8c9'/%3E%3Cpolygon points='18,66 42,34 66,42 82,66 58,84 30,84' fill='%23f7b267'/%3E%3Cpolyline points='14,78 48,58 86,72' fill='none' stroke='%23111' stroke-width='6' stroke-linecap='round'/%3E%3Ccircle cx='62' cy='38' r='7' fill='%23111'/%3E%3C/svg%3E" />
+    <title>Cartões de Território</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f4f1e6;
+        --surface: #fffdf4;
+        --surface-alt: #ece5d0;
+        --text: #1c2419;
+        --dim: #5d6857;
+        --border: #d8cfb4;
+        --accent: #1e4d2e;
+        --on-accent: #f4f1e6;
+        --accent-soft: #dcebd2;
+        --warn: #9a3412;
+        --warn-soft: #fdeeda;
+        --serif: Georgia, "Times New Roman", serif;
+        --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #141a12;
+          --surface: #1e261b;
+          --surface-alt: #28331f;
+          --text: #eef2e4;
+          --dim: #a9b59c;
+          --border: #3a4630;
+          --accent: #8fce9f;
+          --on-accent: #12240f;
+          --accent-soft: #2c422a;
+          --warn: #f0a35e;
+          --warn-soft: #3d2c1a;
+        }
+      }
+      * { box-sizing: border-box; }
+      html { -webkit-text-size-adjust: 100%; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--sans);
+        padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px));
+      }
+      button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) { min-height: 2.5rem; }
+      button { font: inherit; cursor: pointer; color: inherit; background: none; border: none; }
+      button:disabled { opacity: 0.45; cursor: default; }
+      input, select, textarea { font: inherit; color: var(--text); }
+      input[type="checkbox"] { width: 22px; height: 22px; accent-color: var(--accent); flex: none; }
+      input[type="range"] { accent-color: var(--accent); min-height: 2rem; }
+      .wrap { margin: 0 auto; width: 100%; max-width: 64rem; padding: 0 1rem 4rem; }
+      .wrap-narrow { max-width: 48rem; }
+      h1.serif, h2.serif { font-family: var(--serif); }
+      .panel { background: var(--surface); border-radius: 1rem; padding: 1rem; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+      .notice { margin-top: 0.75rem; border-radius: 0.5rem; background: var(--accent-soft); padding: 0.5rem 0.75rem; font-size: 0.875rem; }
+      .notice-warn { background: var(--warn-soft); color: var(--warn); }
+      .btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; border-radius: 0.5rem; padding: 0.55rem 0.9rem; font-size: 0.875rem; font-weight: 600; border: 1px solid transparent; text-decoration: none; }
+      .btn-primary { background: var(--accent); color: var(--on-accent); }
+      .btn-outline { border-color: var(--border); background: var(--surface); }
+      .btn-accent-outline { border-color: var(--accent); background: var(--surface); color: var(--accent); }
+      .btn-danger { border-color: var(--border); background: var(--surface); color: var(--warn); }
+      .btn-danger-solid { background: var(--warn); color: #fff; }
+      .btn-big { padding: 0.85rem 1.1rem; font-size: 1rem; font-weight: 700; border-radius: 0.75rem; }
+      .chip { border-radius: 999px; padding: 0.5rem 1rem; font-size: 0.875rem; font-weight: 600; border: 1px solid var(--border); background: var(--surface); }
+      .chip[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+      .field { display: block; font-size: 0.875rem; }
+      .field > input, .field > select, .field > textarea, .input {
+        margin-top: 0.25rem; width: 100%; border-radius: 0.5rem; border: 1px solid var(--border);
+        background: var(--bg); padding: 0.55rem 0.75rem;
+      }
+      .field > select { background: var(--surface); }
+      .row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+      .dim { color: var(--dim); }
+      .small { font-size: 0.875rem; }
+      .tiny { font-size: 0.75rem; }
+      .warn-text { color: var(--warn); }
+      details.panel { margin-top: 0.75rem; }
+      details.panel > summary { cursor: pointer; font-weight: 600; padding: 0.25rem 0; }
+      .grid-cards { margin: 1rem 0 0; padding: 0; list-style: none; display: grid; gap: 1rem; }
+      @media (min-width: 640px) { .grid-cards { grid-template-columns: 1fr 1fr; } }
+      .card-item { overflow: hidden; border-radius: 1rem; background: var(--surface); box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+      .card-open { display: block; width: 100%; padding: 0; text-align: left; }
+      .card-open svg, .svg-box svg { display: block; width: 100%; height: auto; }
+      .zoom-box { overflow: auto; border-radius: 0.75rem; box-shadow: 0 4px 14px rgba(0,0,0,0.18); outline: 1px solid rgba(0,0,0,0.12); touch-action: none; overscroll-behavior: contain; position: relative; }
+      .loupe { pointer-events: none; position: absolute; z-index: 20; width: 196px; overflow: hidden; border-radius: 1rem; box-shadow: 0 12px 32px rgba(0,0,0,0.35); outline: 2px solid var(--accent); }
+      @media (min-width: 640px) { .loupe { width: 232px; } }
+      .loupe svg { display: block; width: 100%; height: auto; }
+      .loupe .cross-v { position: absolute; left: 50%; top: 0; height: 100%; width: 1px; transform: translateX(-50%); background: var(--accent); opacity: 0.7; }
+      .loupe .cross-h { position: absolute; left: 0; top: 50%; height: 1px; width: 100%; transform: translateY(-50%); background: var(--accent); opacity: 0.7; }
+      .loupe .cross-ring { position: absolute; left: 50%; top: 50%; width: 28px; height: 28px; transform: translate(-50%,-50%); border-radius: 50%; border: 2px solid var(--accent); }
+      .loupe .loupe-tag { position: absolute; left: 0.5rem; top: 0.5rem; border-radius: 999px; background: var(--accent); color: var(--on-accent); padding: 0.1rem 0.5rem; font-size: 11px; font-weight: 700; }
+      .scope-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+      .scope-grid .scope-title { grid-column: span 2; font-size: 0.875rem; font-weight: 600; padding: 0 0.25rem; }
+      .scope-btn { border-radius: 0.5rem; padding: 0.65rem 0.75rem; font-size: 0.875rem; font-weight: 700; border: 1px solid var(--border); background: var(--surface); }
+      .scope-btn[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+      .shape-btn { flex: 1 1 104px; display: flex; flex-direction: column; align-items: center; gap: 0.25rem; border-radius: 0.75rem; border: 1px solid var(--border); background: var(--bg); padding: 0.75rem; font-size: 0.875rem; font-weight: 600; }
+      .shape-btn .glyph { font-size: 1.5rem; line-height: 1; color: var(--accent); }
+      .swatch { width: 40px; height: 40px; min-height: 40px; border-radius: 50%; border: 1px solid rgba(0,0,0,0.3); padding: 0; }
+      .color-input { height: 40px; width: 52px; cursor: pointer; border-radius: 0.4rem; border: 1px solid var(--border); background: transparent; padding: 2px; }
+      .check-row { display: flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; min-height: 2.5rem; }
+      .slider-row { display: flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; flex-wrap: wrap; }
+      .slider-row input[type="range"] { flex: 1 1 110px; }
+      .grid-2 { display: grid; gap: 0.75rem; }
+      @media (min-width: 640px) { .grid-2 { grid-template-columns: 1fr 1fr; } .grid-3 { grid-template-columns: repeat(3, 1fr); } }
+      .grid-3 { display: grid; gap: 0.75rem; }
+      .dirty-banner { margin-top: 0.75rem; border-radius: 0.75rem; background: var(--warn-soft); border: 1px solid var(--warn); padding: 0.75rem; font-size: 0.875rem; }
+      .a4-preview { position: relative; margin: 1.25rem auto 0; width: 100%; max-width: 540px; background: #fff; box-shadow: 0 4px 14px rgba(0,0,0,0.2); outline: 1px solid rgba(0,0,0,0.2); aspect-ratio: 21 / 29.7; }
+      .a4-card { position: absolute; left: 50%; transform: translateX(-50%); width: 69.0476%; }
+      .a4-card svg { display: block; width: 100%; height: auto; }
+      ol.steps { margin: 0.75rem 0 0; padding-left: 1.25rem; }
+      ol.steps li { margin-top: 0.5rem; }
+      .hidden { display: none !important; }
+      @media print { body { background: #fff; } }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script>
+"use strict";
+/* Cartões de Território — versão externa/autônoma (arquivo único).
+   Biblioteca salva no navegador (localStorage); exporte/importe o arquivo
+   JSON para trocar os cartões entre pessoas. Sem servidor. */
+
+var W = 1450, H = 900, HEADER_H = 172;
+var HANDLE_TOUCH_RADIUS_PX = 24; /* 48px de diâmetro de toque nos pontinhos */
+var BODY_TOUCH_RADIUS_PX = 18;
+var SERIF = "Georgia, 'Times New Roman', serif";
+var SANS = "system-ui, -apple-system, 'Segoe UI', sans-serif";
+var LS_KEY = "cartoes-territorio-externo-v1";
+
+var SHAPE_LABELS = { square: "Quadrado", rect: "Retângulo", circle: "Círculo", ellipse: "Elipse", triangle: "Triângulo" };
+var SHAPE_GLYPHS = { square: "■", rect: "▭", circle: "●", ellipse: "⬭", triangle: "▲" };
+var SHAPE_SIZES = { square: { w: 180, h: 180 }, rect: { w: 260, h: 160 }, circle: { w: 190, h: 190 }, ellipse: { w: 280, h: 170 }, triangle: { w: 220, h: 190 } };
+
+var uidSeq = 0;
+function uid() { uidSeq += 1; return "el" + Date.now().toString(36) + uidSeq; }
+function cardUid() { uidSeq += 1; return "card-" + Date.now().toString(36) + "-" + uidSeq; }
+function clamp(v, min, max) { return Math.min(max, Math.max(min, v)); }
+function esc(s) {
+  return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function clone(obj) { return JSON.parse(JSON.stringify(obj)); }
+function $(sel, root) { return (root || document).querySelector(sel); }
+function $all(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+
+function defaultData(locality, number) {
+  return {
+    locality: locality, number: number, bg: "#cfe8c9", areaColor: "#f7b267",
+    showRefs: true, showRoadBox: false, roadBox: "", roadBoxX: 925, roadBoxY: 600,
+    elements: [], ref: null
+  };
+}
+function normalizeData(raw, locality, number) {
+  var base = defaultData(locality || "", number || "");
+  if (!raw || typeof raw !== "object") return base;
+  var out = {};
+  Object.keys(base).forEach(function (k) { out[k] = raw[k] === undefined ? base[k] : raw[k]; });
+  if (!Array.isArray(out.elements)) out.elements = [];
+  out.elements = out.elements.filter(function (el) { return el && typeof el === "object" && el.kind; });
+  out.elements.forEach(function (el) { if (!el.id) el.id = uid(); });
+  if (out.ref && (typeof out.ref !== "object" || typeof out.ref.w !== "number")) out.ref = null;
+  return out;
+}
+function pointsAttr(points) { return points.map(function (p) { return p.x + "," + p.y; }).join(" "); }
+function distToSegment(pt, a, b) {
+  var dx = b.x - a.x, dy = b.y - a.y;
+  var lenSq = dx * dx + dy * dy;
+  var t = lenSq === 0 ? 0 : clamp(((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq, 0, 1);
+  return Math.hypot(pt.x - (a.x + t * dx), pt.y - (a.y + t * dy));
+}
+function refLeaderPoints(el) {
+  if (typeof el.bendX === "number" && typeof el.bendY === "number") {
+    var anchorX = el.align === "start" ? el.lx - 24 : el.align === "end" ? el.lx + 24 : el.lx;
+    return [{ x: anchorX, y: el.bendY }, { x: el.bendX, y: el.bendY }, { x: el.x, y: el.y }];
+  }
+  return [{ x: el.lx, y: el.ly - 10 }, { x: el.x, y: el.y }];
+}
+function shapePoint(el, lx, ly) {
+  var rad = (el.rotation * Math.PI) / 180, cos = Math.cos(rad), sin = Math.sin(rad);
+  return { x: el.cx + lx * cos - ly * sin, y: el.cy + lx * sin + ly * cos };
+}
+function shapeCorners(el) {
+  return [shapePoint(el, -el.w / 2, -el.h / 2), shapePoint(el, el.w / 2, -el.h / 2),
+          shapePoint(el, el.w / 2, el.h / 2), shapePoint(el, -el.w / 2, el.h / 2)];
+}
+function shapeRotateHandle(el) { return shapePoint(el, 0, -el.h / 2 - 58); }
+function shapeOutline(el) {
+  if (el.shape === "triangle") {
+    return [shapePoint(el, 0, -el.h / 2), shapePoint(el, el.w / 2, el.h / 2), shapePoint(el, -el.w / 2, el.h / 2)];
+  }
+  if (el.shape === "circle" || el.shape === "ellipse") {
+    var pts = [];
+    for (var i = 0; i < 24; i += 1) {
+      var a = (i / 24) * Math.PI * 2;
+      pts.push(shapePoint(el, Math.cos(a) * (el.w / 2), Math.sin(a) * (el.h / 2)));
+    }
+    return pts;
+  }
+  return shapeCorners(el);
+}
+
+/* ------------------------------------------------------------------ */
+/* Cartões iniciais: desenhos finais aprovados, copiados do aplicativo */
+/* original (São Marcos/Pires de Cima Terr. 1, Pedra Branca Terr. 4 e  */
+/* Estância Real Terr. 5).                                             */
+/* ------------------------------------------------------------------ */
+function sArea(id, pts) { return { id: id, kind: "area", points: pts.map(function (p) { return { x: p[0], y: p[1] }; }) }; }
+function sRoad(id, pts, width) { return { id: id, kind: "road", width: width, points: pts.map(function (p) { return { x: p[0], y: p[1] }; }) }; }
+function sRef(id, x, y, lx, ly, name, align, size, bend) {
+  var el = { id: id, kind: "ref", x: x, y: y, lx: lx, ly: ly, name: name, align: align, size: size };
+  if (bend) { el.bendX = bend[0]; el.bendY = bend[1]; }
+  return el;
+}
+function sLabel(id, x, y, text, rotation, size) {
+  return { id: id, kind: "label", x: x, y: y, text: text, rotation: rotation, size: size, bold: true };
+}
+function seedData(locality, number, extra, elements) {
+  var d = defaultData(locality, number);
+  Object.keys(extra || {}).forEach(function (k) { d[k] = extra[k]; });
+  d.elements = elements;
+  return d;
+}
+var SEED_CARDS = [
+  {
+    seedKey: "terr-1", locality: "SÃO MARCOS / PIRES DE CIMA", number: "1",
+    data: seedData("SÃO MARCOS / PIRES DE CIMA", "1", {
+      showRoadBox: true,
+      roadBox: "Continuação da Santa Rosa\nLIM-451 — Estrada Mun. Walter Feres\nVia Martim Lutero — LIM-253",
+      roadBoxX: 998, roadBoxY: 600
+    }, [
+      sArea("ex1", [[506.83,186.54],[629.83,186.54],[629.83,335.54],[506.83,335.54]]),
+      sArea("ex2", [[508,342],[631,342],[631,428],[508,428]]),
+      sArea("ex3", [[652.54,177.25],[730.6,176.16],[727.63,438.52],[650.27,435.04]]),
+      sArea("ex4", [[735.25,177.71],[810.91,178.27],[805.88,440.24],[733.88,440.24]]),
+      sArea("ex5", [[644.59,473.58],[730.79,471.94],[732.11,799.73],[647.15,760.95]]),
+      sArea("ex6", [[734.44,479.67],[819.28,525.17],[817.38,833.81],[736.02,795.06]]),
+      sRoad("ex7", [[645,171],[645,764]], 5),
+      sRoad("ex8", [[731.68,178.04],[732,438]], 4),
+      sRoad("ex9", [[732,477],[732,800]], 4),
+      sRoad("ex10", [[498,185],[498,337]], 3),
+      sRoad("ex11", [[497.04,336.8],[645,337]], 3),
+      sRoad("ex12", [[645,438],[732,438]], 3),
+      sRoad("ex13", [[392,657],[841,846]], 4),
+      sRef("ex14", 638, 180, 347.3, 194.23, "CAPELA IMACULADA\nCONCEIÇÃO", "end", 27, [460, 180.23]),
+      sRef("ex15", 645, 415, 375.38, 361.49, "CONDOMÍNIO CARNEIRO", "end", 27, [442.91, 351.49]),
+      sRef("ex16", 856, 518, 1059, 243, "MALAKALAND", "start", 27, [947.04, 240.67]),
+      sRef("ex17", 856, 698, 1059, 342, "CHÁCARA FR", "start", 27, [955.01, 334.75]),
+      sRef("ex18", 754, 801, 1059, 450, "RANCHO\nMENDONÇA", "start", 27, [959.39, 443.47]),
+      sLabel("ex19", 783, 648, "RUA SÃO MARCOS", -90, 26),
+      sLabel("ex20", 598.29, 776.33, "ROD. JOSÉ SANTA ROSA", 23, 25)
+    ])
+  },
+  {
+    seedKey: "terr-4", locality: "PEDRA BRANCA", number: "4",
+    data: seedData("PEDRA BRANCA", "4", { roadBoxX: 957, roadBoxY: 558 }, [
+      sArea("ex21", [[65,540],[116,468],[203,513],[290,504],[435,378],[522,468],[537,486],[609,450],[638,477],[660,513],[566,630],[464,531],[406,576],[319,666],[174,666],[87,612]]),
+      sRoad("ex22", [[102,540],[123,477],[160,549],[232,576],[290,540],[334,504],[421,450],[522,477],[580,495]], 5),
+      sRoad("ex23", [[94,630],[145,639],[189,644],[290,630],[312,585],[319,518]], 4),
+      sRoad("ex24", [[160,549],[145,639]], 4),
+      sRoad("ex25", [[334,396],[421,423],[493,441]], 4),
+      sRoad("ex26", [[435,392],[438,408],[464,414]], 3),
+      sRoad("ex27", [[421,423],[421,450]], 4),
+      sRoad("ex28", [[522,477],[522,540]], 4),
+      sRoad("ex29", [[580,495],[624,396],[653,387],[682,387],[870,387]], 4),
+      sRoad("ex30", [[682,387],[674,342]], 3),
+      sRoad("ex31", [[580,522],[638,549]], 3),
+      sRoad("ex32", [[580,549],[624,576]], 3),
+      sRoad("ex33", [[580,495],[580,585]], 4),
+      sRoad("ex34", [[870,387],[870,414],[914,432]], 4),
+      sRoad("ex35", [[841,387],[830,405],[827,414]], 4),
+      sRoad("ex36", [[827,414],[900,455],[972,465],[1015,455],[1044,468],[1044,549],[1146,576]], 4),
+      sRoad("ex37", [[1015,455],[1012,435]], 3),
+      sRoad("ex38", [[1044,549],[986,549],[979,576]], 3),
+      sRoad("ex39", [[827,414],[754,477],[696,576]], 4),
+      sRoad("ex40", [[769,468],[798,495]], 3),
+      sRoad("ex41", [[1160,450],[1146,603]], 13),
+      sLabel("ex42", 255, 472, "Chácara Pelé e Lucia", 0, 28),
+      sRef("ex43", 160, 567, 174, 585, "Casa Edvaldo", "start", 28),
+      sRef("ex44", 189, 644, 189, 644, "", "start", 28),
+      sLabel("ex45", 189, 680, "Chácara Newkcio", 0, 28),
+      sRef("ex46", 421, 518, 421, 518, "", "start", 28),
+      sLabel("ex47", 498, 558, "Chácara Luz do Luar", 0, 28),
+      sRef("ex48", 334, 504, 334, 504, "", "start", 28),
+      sRef("ex49", 580, 495, 580, 495, "", "start", 28),
+      sLabel("ex50", 755, 590, "Associação Vargem Bonita", 0, 26),
+      sRef("ex51", 769, 387, 732, 374, "Pedra Branca", "start", 28),
+      sLabel("ex52", 1295, 522, "Via Martim Lutero", 0, 27),
+      sLabel("ex53", 1295, 560, "LIM 253", 0, 27)
+    ])
+  },
+  {
+    seedKey: "terr-5", locality: "ESTÂNCIA REAL", number: "5",
+    data: seedData("ESTÂNCIA REAL", "5", { roadBoxX: 957, roadBoxY: 558 }, [
+      sArea("ex50", [[341,252],[377,243],[464,252],[551,270],[609,288],[667,315],[740,329],[783,288],[798,279],[885,279],[914,293],[899,360],[885,414],[863,468],[841,522],[783,500],[711,486],[638,459],[638,405],[624,351],[551,333],[464,333],[392,315],[348,306]]),
+      sArea("ex51", [[1102,441],[1146,468],[1189,549],[1146,648],[1138,711],[1131,765],[1073,729],[1073,684],[957,666],[986,612],[1015,522],[1044,477]]),
+      sRoad("ex52", [[325,198],[312,225],[334,261],[341,288],[392,315],[464,333],[471,360],[479,378],[493,432],[537,459],[580,464],[638,459],[725,486],[769,522],[812,558],[856,594],[899,621],[943,644],[986,666],[1044,678],[1102,684],[1131,729],[1160,774],[1204,810]], 8),
+      sRoad("ex53", [[261,234],[312,225]], 6),
+      sRoad("ex54", [[464,333],[522,338],[580,342],[609,351],[624,396],[638,459]], 6),
+      sRoad("ex55", [[268,396],[305,347],[341,297],[406,243],[493,198]], 3),
+      sRoad("ex56", [[392,324],[406,284]], 3),
+      sRoad("ex57", [[421,333],[435,293]], 3),
+      sRoad("ex58", [[479,288],[551,306],[638,333]], 3),
+      sRoad("ex59", [[464,333],[493,320],[507,333],[500,351]], 3),
+      sRoad("ex60", [[522,338],[551,396],[580,464]], 3),
+      sRoad("ex61", [[740,306],[696,284],[667,270],[653,297],[638,360],[645,423],[674,473]], 3),
+      sRoad("ex62", [[805,288],[812,324],[783,369],[754,405],[732,441],[711,486]], 4),
+      sRoad("ex63", [[812,342],[820,378],[805,414],[783,450],[761,491],[754,508]], 4),
+      sRoad("ex64", [[754,378],[812,347],[885,315]], 3),
+      sRoad("ex65", [[689,392],[740,414],[761,423]], 3),
+      sRoad("ex66", [[740,405],[783,423],[812,432]], 3),
+      sRoad("ex67", [[718,441],[740,450]], 3),
+      sRoad("ex68", [[805,405],[841,423],[863,432]], 3),
+      sRoad("ex69", [[754,432],[812,459],[856,486],[870,513]], 3),
+      sRoad("ex70", [[718,491],[769,477]], 3),
+      sRoad("ex71", [[479,405],[435,441],[377,477],[319,504],[261,531]], 3),
+      sRoad("ex72", [[348,495],[363,540]], 3),
+      sRoad("ex73", [[863,599],[794,671],[725,738]], 3),
+      sRoad("ex74", [[914,630],[856,698],[798,756]], 3),
+      sRoad("ex75", [[950,414],[943,435],[935,468],[930,495],[928,522],[928,549],[928,567],[924,590],[913,607],[899,621]], 3),
+      sRoad("ex76", [[918,602],[910,593],[906,581],[901,574]], 3),
+      sRoad("ex77", [[1146,468],[1110,522],[1073,567],[1062,585]], 4),
+      sRoad("ex78", [[1088,459],[1117,468],[1133,486]], 3),
+      sRoad("ex79", [[1073,486],[1102,495],[1119,504]], 3),
+      sRoad("ex80", [[1044,513],[1040,540],[1052,558],[1059,567]], 3),
+      sRoad("ex81", [[1015,567],[1059,567],[1102,563],[1146,567]], 3),
+      sRoad("ex82", [[1059,567],[1044,612],[1028,675]], 3),
+      sRoad("ex83", [[1088,639],[1110,648],[1131,643]], 3),
+      sRoad("ex84", [[1204,612],[1189,648],[1165,684],[1153,702]], 3),
+      sRoad("ex85", [[1044,684],[1001,738],[957,792],[943,810]], 3),
+      sRoad("ex86", [[1102,693],[1073,738],[1044,783],[1015,810]], 3),
+      sRoad("ex87", [[1001,720],[1075,729]], 3),
+      sRoad("ex88", [[972,765],[1049,765]], 3),
+      sRoad("ex89", [[1102,693],[1153,702],[1204,711]], 3),
+      sRoad("ex90", [[1146,702],[1140,756],[1131,810]], 3),
+      sRef("ex91", 718, 473, 240, 285, "CONDOMÍNIO\nESTÂNCIA REAL", "end", 25),
+      sRef("ex92", 660, 473, 185, 425, "CASA\nGIDEVALDO", "end", 25),
+      sRef("ex93", 544, 459, 170, 630, "ESTÂNCIA\nANDRADE", "end", 25),
+      sRef("ex94", 1138, 761, 1162, 282, "CHÁCARA\nVOVÓ LAURA", "start", 25, [1138, 270]),
+      sRef("ex95", 993, 671, 1170, 478, "CONDOMÍNIO\nB.V. 5", "start", 25, [1146, 468])
+    ])
+  }
+];
+function makeSeedCards() {
+  var now = Date.now();
+  return SEED_CARDS.map(function (seed, i) {
+    return {
+      id: "seed-" + seed.seedKey, seedKey: seed.seedKey,
+      locality: seed.locality, number: seed.number, isExample: true,
+      data: clone(seed.data), referenceDataUrl: null,
+      updatedAt: new Date(now - i * 1000).toISOString()
+    };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Biblioteca no navegador (localStorage) + exportar/importar JSON    */
+/* ------------------------------------------------------------------ */
+var library = { cards: [], dirty: false, exportedAt: null };
+var storageError = "";
+function loadLibrary() {
+  try {
+    var raw = localStorage.getItem(LS_KEY);
+    if (!raw) {
+      library = { cards: makeSeedCards(), dirty: false, exportedAt: null };
+      persistLibrary();
+      return;
+    }
+    var parsed = JSON.parse(raw);
+    library = {
+      cards: Array.isArray(parsed.cards) ? parsed.cards.map(normalizeCard).filter(Boolean) : [],
+      dirty: Boolean(parsed.dirty),
+      exportedAt: parsed.exportedAt || null
+    };
+  } catch (e) {
+    library = { cards: makeSeedCards(), dirty: false, exportedAt: null };
+    storageError = "Não foi possível ler a biblioteca salva neste navegador.";
+  }
+}
+function normalizeCard(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  var locality = String(raw.locality || (raw.data && raw.data.locality) || "");
+  var number = String(raw.number || (raw.data && raw.data.number) || "");
+  return {
+    id: String(raw.id || cardUid()),
+    seedKey: raw.seedKey ? String(raw.seedKey) : undefined,
+    locality: locality, number: number,
+    isExample: Boolean(raw.isExample),
+    data: normalizeData(raw.data, locality, number),
+    referenceDataUrl: typeof raw.referenceDataUrl === "string" && raw.referenceDataUrl.indexOf("data:image/") === 0
+      ? raw.referenceDataUrl : null,
+    updatedAt: raw.updatedAt || new Date().toISOString()
+  };
+}
+function persistLibrary() {
+  try {
+    localStorage.setItem(LS_KEY, JSON.stringify(library));
+    storageError = "";
+    return true;
+  } catch (e) {
+    storageError = "O navegador ficou sem espaço para salvar. Exporte a biblioteca e remova imagens de referência grandes.";
+    return false;
+  }
+}
+function saveLibrary(markDirty) {
+  if (markDirty !== false) library.dirty = true;
+  return persistLibrary();
+}
+function sortedCards() {
+  return library.cards.slice().sort(function (a, b) {
+    return String(b.updatedAt).localeCompare(String(a.updatedAt));
+  });
+}
+function findCard(id) {
+  for (var i = 0; i < library.cards.length; i += 1) if (library.cards[i].id === id) return library.cards[i];
+  return null;
+}
+function downloadBlob(blob, filename) {
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+}
+function fileSlug(text) {
+  return String(text || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "territorio";
+}
+function exportLibrary() {
+  var payload = {
+    app: "cartoes-de-territorio-externo", version: 1,
+    exportedAt: new Date().toISOString(), cards: library.cards
+  };
+  var d = new Date();
+  var stamp = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }),
+    "cartoes-de-territorio-biblioteca-" + stamp + ".json");
+  library.dirty = false;
+  library.exportedAt = payload.exportedAt;
+  persistLibrary();
+}
+function parseImportedLibrary(text) {
+  var parsed = JSON.parse(text);
+  var list = Array.isArray(parsed) ? parsed : parsed && parsed.cards;
+  if (!Array.isArray(list)) throw new Error("formato");
+  var cards = list.map(normalizeCard).filter(Boolean);
+  if (cards.length === 0) throw new Error("vazia");
+  return cards;
+}
+
+/* ------------------------------------------------------------------ */
+/* Desenho do cartão em SVG (biblioteca, editor, lupa e folha A4)     */
+/* ------------------------------------------------------------------ */
+var clipSeq = 0;
+function cardSvg(data, opts) {
+  opts = opts || {};
+  var interactive = Boolean(opts.interactive);
+  var showHandles = interactive || opts.showHandles;
+  var selected = null;
+  data.elements.forEach(function (el) { if (el.id === opts.selectedId) selected = el; });
+  clipSeq += 1;
+  var clipId = "clip-" + clipSeq;
+  var out = [];
+  out.push('<svg viewBox="' + esc(opts.viewBox || ("0 0 " + W + " " + H)) + '" xmlns="http://www.w3.org/2000/svg"' +
+    (opts.decorative ? ' aria-hidden="true"' : ' role="img" aria-label="Cartão ' + esc(data.locality) + ", território " + esc(data.number) + '"') +
+    ' style="display:block;width:100%;height:auto;' + (interactive ? "touch-action:none;" : "") +
+    'user-select:none;-webkit-user-select:none">');
+  out.push("<defs>" +
+    '<clipPath id="' + clipId + '"><rect x="0" y="' + HEADER_H + '" width="' + W + '" height="' + (H - HEADER_H) + '"/></clipPath>' +
+    '<clipPath id="' + clipId + '-card"><rect x="0" y="0" width="' + W + '" height="' + H + '"/></clipPath></defs>');
+  out.push('<g clip-path="url(#' + clipId + '-card)">');
+  out.push('<rect x="0" y="0" width="' + W + '" height="' + H + '" fill="' + esc(data.bg) + '"/>');
+
+  if (opts.referenceUrl && data.ref && data.ref.visible) {
+    out.push('<g clip-path="url(#' + clipId + ')" data-hide-export="1"><image href="' + esc(opts.referenceUrl) +
+      '" x="' + data.ref.x + '" y="' + data.ref.y + '" width="' + data.ref.w + '" height="' + data.ref.h +
+      '" opacity="' + data.ref.opacity + '" preserveAspectRatio="none" data-part="reference" data-id="__reference"' +
+      (interactive ? ' style="cursor:move"' : "") + "/></g>");
+  }
+
+  /* Áreas e formas, na ordem em que foram criadas (abaixo das vias). */
+  data.elements.forEach(function (el) {
+    if (el.kind === "area") {
+      out.push('<polygon points="' + pointsAttr(el.points) + '" fill="' + esc(data.areaColor) +
+        '" stroke="none" data-part="element" data-id="' + esc(el.id) + '"' +
+        (interactive ? ' style="cursor:move"' : "") + "/>");
+    } else if (el.kind === "shape") {
+      var fill = el.fill == null ? data.areaColor : el.fill;
+      var common = ' fill="' + esc(fill) + '" stroke="' + esc(el.stroke || "none") + '"' +
+        (el.stroke ? ' stroke-width="' + (el.strokeWidth || 3) + '"' : "") +
+        ' stroke-linejoin="round"' + (interactive ? ' pointer-events="all"' : "");
+      var inner;
+      if (el.shape === "circle" || el.shape === "ellipse") {
+        inner = '<ellipse cx="' + el.cx + '" cy="' + el.cy + '" rx="' + el.w / 2 + '" ry="' + el.h / 2 + '"' + common + "/>";
+      } else if (el.shape === "triangle") {
+        inner = '<polygon points="' + el.cx + "," + (el.cy - el.h / 2) + " " + (el.cx + el.w / 2) + "," +
+          (el.cy + el.h / 2) + " " + (el.cx - el.w / 2) + "," + (el.cy + el.h / 2) + '"' + common + "/>";
+      } else {
+        inner = '<rect x="' + (el.cx - el.w / 2) + '" y="' + (el.cy - el.h / 2) + '" width="' + el.w +
+          '" height="' + el.h + '"' + common + "/>";
+      }
+      out.push('<g transform="rotate(' + el.rotation + " " + el.cx + " " + el.cy +
+        ')" data-part="element" data-id="' + esc(el.id) + '"' +
+        (interactive ? ' style="cursor:move"' : "") + ">" + inner + "</g>");
+    }
+  });
+
+  /* Vias. */
+  data.elements.forEach(function (el) {
+    if (el.kind !== "road") return;
+    out.push('<polyline points="' + pointsAttr(el.points) + '" fill="none" stroke="#111" stroke-width="' +
+      el.width + '" stroke-linecap="round" stroke-linejoin="round"' +
+      (el.dashed ? ' stroke-dasharray="16 12"' : "") + ' pointer-events="none"/>');
+  });
+
+  /* Pontos de referência com linha de ligação (e cotovelo). */
+  if (data.showRefs) {
+    data.elements.forEach(function (el) {
+      if (el.kind !== "ref") return;
+      var dist = Math.hypot(el.lx - el.x, el.ly - el.y);
+      var hasBend = typeof el.bendX === "number" && typeof el.bendY === "number";
+      out.push("<g>");
+      if (dist > 72 || hasBend) {
+        out.push('<polyline points="' + pointsAttr(refLeaderPoints(el)) +
+          '" fill="none" stroke="#111" stroke-width="2" stroke-linejoin="round" pointer-events="none"/>');
+      }
+      if (showHandles) {
+        out.push('<circle cx="' + el.x + '" cy="' + el.y + '" r="27" fill="#ffffff" opacity="0.4" stroke="#1e4d2e" stroke-width="2" stroke-dasharray="6 5" pointer-events="none" data-hide-export="1"/>');
+      }
+      out.push('<circle cx="' + el.x + '" cy="' + el.y + '" r="8" fill="#111" pointer-events="none"/>');
+      if (showHandles && hasBend) {
+        out.push('<g data-hide-export="1" pointer-events="none">' +
+          '<circle cx="' + el.bendX + '" cy="' + el.bendY + '" r="31" fill="#ffffff" opacity="0.4" stroke="#1e4d2e" stroke-width="2" stroke-dasharray="6 5"/>' +
+          '<circle cx="' + el.bendX + '" cy="' + el.bendY + '" r="15" fill="#fff" stroke="#1e4d2e" stroke-width="4.5"/></g>');
+      }
+      var lines = String(el.name || "").split("\n");
+      var tspans = lines.map(function (line, i) {
+        return '<tspan x="' + el.lx + '" dy="' + (i === 0 ? 0 : el.size * 1.18) + '">' + esc(line) + "</tspan>";
+      }).join("");
+      out.push('<text x="' + el.lx + '" y="' + el.ly + '" font-family="' + esc(SANS) + '" font-size="' + el.size +
+        '" font-weight="600" fill="#111" text-anchor="' + esc(el.align) + '" data-part="refLabel" data-id="' +
+        esc(el.id) + '"' + (interactive ? ' style="cursor:move"' : "") + ">" + tspans + "</text>");
+      out.push("</g>");
+    });
+  }
+
+  /* Nomes de vias (girávies). */
+  data.elements.forEach(function (el) {
+    if (el.kind !== "label") return;
+    out.push('<text x="' + el.x + '" y="' + el.y + '" font-family="' + esc(SANS) + '" font-size="' + el.size +
+      '" font-weight="' + (el.bold ? 700 : 500) + '" fill="#111" text-anchor="middle" transform="rotate(' +
+      el.rotation + " " + el.x + " " + el.y + ')" data-part="element" data-id="' + esc(el.id) + '"' +
+      (interactive ? ' style="cursor:move"' : "") + ">" + esc(el.text) + "</text>");
+  });
+
+  /* Caixinha Vias de Referência. */
+  if (data.showRoadBox && String(data.roadBox || "").trim()) {
+    var rb = ['<g data-roadbox="1" data-part="element" data-id="__roadbox"' + (interactive ? ' style="cursor:move"' : "") + ">"];
+    rb.push('<line x1="' + data.roadBoxX + '" y1="' + data.roadBoxY + '" x2="' + (data.roadBoxX + 400) +
+      '" y2="' + data.roadBoxY + '" stroke="#111" stroke-width="3"/>');
+    rb.push('<text x="' + data.roadBoxX + '" y="' + (data.roadBoxY + 40) + '" font-family="' + esc(SANS) +
+      '" font-size="28" font-weight="800" fill="#111">VIAS DE REFERÊNCIA</text>');
+    String(data.roadBox).split("\n").forEach(function (line, i) {
+      rb.push('<text x="' + data.roadBoxX + '" y="' + (data.roadBoxY + 82 + i * 38) + '" font-family="' +
+        esc(SANS) + '" font-size="25" fill="#111">' + esc(line) + "</text>");
+    });
+    rb.push("</g>");
+    out.push(rb.join(""));
+  }
+
+  /* Rascunho de área/via em desenho. */
+  if (opts.draft && opts.draft.length > 0) {
+    var dr = ['<g data-hide-export="1">'];
+    if (opts.draftKind === "area" && opts.draft.length > 2) {
+      dr.push('<polygon points="' + pointsAttr(opts.draft) + '" fill="' + esc(data.areaColor) + '" opacity="0.55"/>');
+    }
+    dr.push('<polyline points="' + pointsAttr(opts.draft) +
+      '" fill="none" stroke="#1e4d2e" stroke-width="4" stroke-dasharray="12 8" stroke-linecap="round" stroke-linejoin="round"/>');
+    opts.draft.forEach(function (pt, i) {
+      dr.push('<circle cx="' + pt.x + '" cy="' + pt.y + '" r="' + (i === 0 ? 13 : 9) +
+        '" fill="#fff" stroke="#1e4d2e" stroke-width="4"/>');
+    });
+    dr.push("</g>");
+    out.push(dr.join(""));
+  }
+
+  /* Alças da forma selecionada. */
+  if (showHandles && selected && selected.kind === "shape") {
+    var corners = shapeCorners(selected);
+    var topMid = shapePoint(selected, 0, -selected.h / 2);
+    var rot = shapeRotateHandle(selected);
+    var sh = ['<g data-hide-export="1" pointer-events="none">'];
+    sh.push('<polygon points="' + pointsAttr(corners) + '" fill="none" stroke="#1e4d2e" stroke-width="3" stroke-dasharray="10 7"/>');
+    sh.push('<line x1="' + topMid.x + '" y1="' + topMid.y + '" x2="' + rot.x + '" y2="' + rot.y +
+      '" stroke="#1e4d2e" stroke-width="3" stroke-dasharray="6 5"/>');
+    corners.forEach(function (pt) {
+      sh.push('<circle cx="' + pt.x + '" cy="' + pt.y + '" r="33" fill="#ffffff" opacity="0.4" stroke="#1e4d2e" stroke-width="2" stroke-dasharray="6 5"/>');
+      sh.push('<circle cx="' + pt.x + '" cy="' + pt.y + '" r="18" fill="#fff" stroke="#1e4d2e" stroke-width="4.5"/>');
+    });
+    sh.push('<circle cx="' + rot.x + '" cy="' + rot.y + '" r="33" fill="#ffffff" opacity="0.4" stroke="#1e4d2e" stroke-width="2" stroke-dasharray="6 5"/>');
+    sh.push('<circle cx="' + rot.x + '" cy="' + rot.y + '" r="20" fill="#1e4d2e" stroke="#fff" stroke-width="3"/>');
+    sh.push('<text x="' + rot.x + '" y="' + rot.y + '" text-anchor="middle" dominant-baseline="central" font-family="' +
+      esc(SANS) + '" font-size="28" font-weight="700" fill="#fff">↻</text>');
+    sh.push("</g>");
+    out.push(sh.join(""));
+  }
+
+  /* Pontinhos e losanguinhos da área/via selecionada. */
+  if (showHandles && selected && (selected.kind === "area" || selected.kind === "road")) {
+    var hd = ['<g data-hide-export="1">'];
+    hd.push((selected.kind === "area" ? "<polygon" : "<polyline") + ' points="' + pointsAttr(selected.points) +
+      '" fill="none" stroke="#1e4d2e" stroke-width="3" stroke-dasharray="10 7" pointer-events="none"/>');
+    selected.points.forEach(function (pt) {
+      hd.push('<g pointer-events="none"><circle cx="' + pt.x + '" cy="' + pt.y +
+        '" r="33" fill="#ffffff" opacity="0.4" stroke="#1e4d2e" stroke-width="2" stroke-dasharray="6 5"/>' +
+        '<circle cx="' + pt.x + '" cy="' + pt.y + '" r="18" fill="#fff" stroke="#1e4d2e" stroke-width="4.5"/></g>');
+    });
+    var segCount = selected.kind === "area" ? selected.points.length : selected.points.length - 1;
+    for (var i = 0; i < segCount; i += 1) {
+      var a = selected.points[i], b = selected.points[(i + 1) % selected.points.length];
+      if (!a || !b) continue;
+      var mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      hd.push('<rect x="' + (mx - 12) + '" y="' + (my - 12) + '" width="24" height="24" transform="rotate(45 ' +
+        mx + " " + my + ')" fill="#1e4d2e" stroke="#fff" stroke-width="3" pointer-events="none"/>');
+    }
+    hd.push("</g>");
+    out.push(hd.join(""));
+  }
+
+  /* Cabeçalho por cima: o mapa nunca corta o título nem as informações. */
+  out.push('<rect x="0" y="0" width="' + W + '" height="' + HEADER_H + '" fill="' + esc(data.bg) + '"/>');
+  out.push('<text x="' + W / 2 + '" y="64" text-anchor="middle" font-family="' + esc(SERIF) +
+    '" font-size="54" font-weight="700" fill="#111">Cartão de Mapa de Território Rural</text>');
+  out.push('<text x="45" y="138" font-family="' + esc(SERIF) + '" font-size="42" font-weight="700" fill="#111">Localidade</text>');
+  out.push('<text x="640" y="138" text-anchor="middle" font-family="' + esc(SANS) + '" font-size="' +
+    (String(data.locality).length > 26 ? 32 : 39) + '" font-weight="700" fill="#111">' +
+    esc(String(data.locality).toUpperCase()) + "</text>");
+  out.push('<line x1="330" y1="148" x2="950" y2="148" stroke="#111" stroke-width="2" stroke-dasharray="2 7"/>');
+  out.push('<text x="990" y="138" font-family="' + esc(SERIF) + '" font-size="42" font-weight="700" fill="#111">Terr. N.º</text>');
+  out.push('<rect x="1292" y="88" width="104" height="62" fill="#f5a623" stroke="#111" stroke-width="4"/>');
+  out.push('<text x="1344" y="138" text-anchor="middle" font-family="' + esc(SERIF) +
+    '" font-size="46" font-weight="700" fill="#111">' + esc(data.number) + "</text>");
+  out.push('<rect x="1" y="1" width="' + (W - 2) + '" height="' + (H - 2) +
+    '" fill="none" stroke="rgba(0,0,0,0.25)" stroke-width="2"/>');
+  out.push("</g></svg>");
+  return out.join("");
+}
+
+/* SVG do cartão (sem referência nem alças) virando imagem para PNG/A4. */
+function svgToImage(svg, width, height) {
+  return new Promise(function (resolve, reject) {
+    var cloneNode = svg.cloneNode(true);
+    $all("[data-hide-export]", cloneNode).forEach(function (node) { node.remove(); });
+    cloneNode.setAttribute("width", String(width));
+    cloneNode.setAttribute("height", String(height));
+    cloneNode.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    var markup = new XMLSerializer().serializeToString(cloneNode);
+    var url = URL.createObjectURL(new Blob([markup], { type: "image/svg+xml;charset=utf-8" }));
+    var img = new Image();
+    img.onload = function () { setTimeout(function () { URL.revokeObjectURL(url); }, 4000); resolve(img); };
+    img.onerror = function () { URL.revokeObjectURL(url); reject(new Error("Não foi possível gerar a imagem.")); };
+    img.src = url;
+  });
+}
+function canvasToPng(canvas) {
+  return new Promise(function (resolve) { canvas.toBlob(resolve, "image/png"); });
+}
+
+/* ------------------------------------------------------------------ */
+/* Tela inicial: biblioteca de cartões                                */
+/* ------------------------------------------------------------------ */
+var appNotice = "";
+function setNotice(text) { appNotice = text || ""; }
+function noticeHtml() {
+  var html = "";
+  if (appNotice) html += '<p role="status" class="notice">' + esc(appNotice) + "</p>";
+  if (storageError) html += '<p role="alert" class="notice notice-warn">' + esc(storageError) + "</p>";
+  return html;
+}
+
+function renderLibrary() {
+  var app = $("#app");
+  var cards = sortedCards();
+  var exportedText = library.exportedAt
+    ? "Última exportação: " + new Date(library.exportedAt).toLocaleString("pt-BR") + "."
+    : "Você ainda não exportou a biblioteca neste aparelho.";
+  app.innerHTML =
+    '<main class="wrap">' +
+    '<header style="padding-top:1.5rem">' +
+    '<h1 class="serif" style="font-size:1.6rem;margin:0">Cartões de Território</h1>' +
+    '<p class="small dim" style="margin:0.35rem 0 0">Monte o cartão de 14,5 × 9 cm desenhando sobre o print do mapa, ' +
+    "imprima em A4 a 100% (1 ou 3 por folha) ou baixe a imagem para compartilhar. " +
+    "Os cartões ficam salvos neste navegador; para enviar seu trabalho de volta, exporte a biblioteca em arquivo JSON.</p>" +
+    "</header>" +
+    noticeHtml() +
+    (library.dirty
+      ? '<div class="dirty-banner" role="alert"><strong>Há alterações ainda não exportadas.</strong> ' +
+        "Elas estão salvas neste aparelho, mas só chegam à outra pessoa quando você exportar o arquivo JSON e enviar. " +
+        '<div class="row" style="margin-top:0.5rem"><button type="button" class="btn btn-primary" id="dirty-export">Exportar biblioteca agora</button></div></div>'
+      : "") +
+
+    '<section class="panel" aria-label="Compartilhar a biblioteca" style="margin-top:1.25rem">' +
+    '<h2 style="font-size:1rem;margin:0">Enviar e receber cartões (arquivo JSON)</h2>' +
+    '<p class="small dim" style="margin:0.5rem 0 0">Para ajudar nos cartões: faça suas alterações, toque em ' +
+    "<strong>Exportar biblioteca</strong> e envie o arquivo baixado de volta para o João (por exemplo, pelo WhatsApp). " +
+    "Para receber cartões de outra pessoa, toque em <strong>Importar biblioteca</strong> e escolha o arquivo JSON que ela enviou. " +
+    esc(exportedText) + "</p>" +
+    '<div class="row" style="margin-top:0.75rem">' +
+    '<button type="button" class="btn btn-primary" id="export-btn">⬇ Exportar biblioteca (JSON)</button>' +
+    '<button type="button" class="btn btn-accent-outline" id="import-btn">⬆ Importar biblioteca (JSON)</button>' +
+    '<input type="file" id="import-file" accept="application/json,.json" class="hidden" aria-label="Escolher arquivo JSON da biblioteca" />' +
+    "</div>" +
+    '<div id="import-confirm"></div>' +
+    "</section>" +
+
+    '<section class="panel" aria-label="Novo cartão" style="margin-top:1.25rem">' +
+    '<h2 style="font-size:1rem;margin:0">Novo cartão</h2>' +
+    '<div class="row" style="align-items:flex-end;margin-top:0.75rem">' +
+    '<label class="field" style="flex:1 1 220px">Localidade' +
+    '<input id="new-locality" aria-label="Localidade do novo cartão" placeholder="Ex.: PEDRA BRANCA" /></label>' +
+    '<label class="field" style="flex:0 1 140px">Terr. N.º' +
+    '<input id="new-number" aria-label="Número do novo território" placeholder="Ex.: 5" /></label>' +
+    '<button type="button" class="btn btn-primary" id="create-btn">Criar e desenhar</button>' +
+    "</div>" +
+    '<p id="new-error" role="alert" class="small warn-text hidden" style="margin:0.5rem 0 0"></p>' +
+    "</section>" +
+
+    '<div class="row" style="margin-top:1.5rem">' +
+    '<h2 style="font-size:1rem;margin:0;flex:1">Meus cartões</h2>' +
+    '<input id="search" class="input" style="width:11rem;margin-top:0" aria-label="Buscar cartão por localidade ou número" placeholder="Buscar…" />' +
+    "</div>" +
+    '<div id="card-list"></div>' +
+
+    (cards.some(function (c) { return c.isExample; })
+      ? '<div class="panel row" style="margin-top:1.5rem"><p class="small" style="flex:1;margin:0">' +
+        "Os 3 cartões iniciais seguem os desenhos finais aprovados. Se algum elemento sair do lugar ao testar, " +
+        "restaure sem mexer nos seus outros cartões.</p>" +
+        '<button type="button" class="btn btn-accent-outline" id="restore-btn">Restaurar os 3 cartões iniciais</button></div>'
+      : "") +
+
+    '<details class="panel" style="margin-top:2rem"><summary>Como usar — passo a passo</summary>' +
+    '<ol class="steps small">' +
+    "<li>Toque em um cartão para abrir o editor, ou crie um novo com a localidade e o número do território.</li>" +
+    "<li>No painel <strong>Imagem de referência</strong>, suba o print do Google Maps com a área demarcada. " +
+    "Ela fica por baixo do desenho e <strong>não sai</strong> na impressão nem na imagem baixada.</li>" +
+    "<li>Com a ferramenta <strong>Área</strong>, toque nos cantos acompanhando o contorno indicado. " +
+    "Com <strong>Via</strong>, trace cada rua/estrada sobre o print — só o que está na referência, sem inventar ruas nem ligações.</li>" +
+    "<li>Adicione os <strong>pontos de referência</strong> e os <strong>nomes de vias</strong>, arrastando cada nome até ficar legível. " +
+    "Use <strong>Formas</strong> para quadrado, retângulo, círculo, elipse e triângulo.</li>" +
+    "<li>Ao arrastar, uma <strong>lupa</strong> ampliada aparece acima do dedo. Amplie com os botões +/− ou pinça de dois dedos, " +
+    "navegue com <strong>Mover vista</strong> e volte com <strong>Ajustar à tela</strong>.</li>" +
+    "<li>Pegando no <strong>pontinho</strong>, move só aquele canto. Pegando no <strong>meio de um trecho</strong>, estica só aquela linha. " +
+    "Pegando no <strong>meio do quarteirão ou da forma</strong>, move o objeto todo.</li>" +
+    "<li>Esconda a referência para conferir o mapa limpo e baixe a <strong>imagem do cartão</strong> ou a <strong>folha A4</strong>.</li>" +
+    "<li>Terminou? Volte aqui e toque em <strong>Exportar biblioteca</strong> para enviar o arquivo JSON de volta ao João.</li>" +
+    "</ol></details>" +
+
+    '<details class="panel"><summary>Impressão em tamanho real (100%)</summary>' +
+    '<p class="small">A folha A4 baixada já tem o cartão em 14,5 × 9 cm. Imprima a folha inteira em A4, sem ' +
+    "“ajustar à página” — escolha 100% / tamanho real. Na opção de 3 por folha dá para repetir o mesmo cartão " +
+    "ou escolher três cartões diferentes, com guias de corte discretas.</p></details>" +
+
+    '<details class="panel"><summary>Onde os cartões ficam salvos?</summary>' +
+    '<p class="small">Neste navegador, neste aparelho — sem conta e sem servidor. Se trocar de celular, limpar os dados do ' +
+    "navegador ou abrir em outro navegador, a biblioteca daqui não vai junto. Por isso, exporte o arquivo JSON sempre que " +
+    "fizer alterações importantes e guarde/envie esse arquivo: ele é a cópia de segurança e o jeito de trocar os cartões entre pessoas.</p></details>" +
+    "</main>";
+
+  renderCardList("");
+  $("#search").addEventListener("input", function (e) { renderCardList(e.target.value); });
+
+  $("#create-btn").addEventListener("click", function () {
+    var locality = $("#new-locality").value.trim();
+    var number = $("#new-number").value.trim();
+    var err = $("#new-error");
+    if (!locality) { err.textContent = "Informe a localidade do novo cartão."; err.classList.remove("hidden"); return; }
+    if (!number) { err.textContent = "Informe o número do território."; err.classList.remove("hidden"); return; }
+    err.classList.add("hidden");
+    var card = {
+      id: cardUid(), locality: locality, number: number, isExample: false,
+      data: defaultData(locality, number), referenceDataUrl: null,
+      updatedAt: new Date().toISOString()
+    };
+    library.cards.push(card);
+    saveLibrary(true);
+    setNotice("");
+    renderEditor(card.id);
+  });
+
+  function doExport() {
+    exportLibrary();
+    setNotice("Biblioteca exportada. Envie o arquivo JSON baixado para o João ou guarde como cópia de segurança.");
+    renderLibrary();
+  }
+  $("#export-btn").addEventListener("click", doExport);
+  var dirtyBtn = $("#dirty-export");
+  if (dirtyBtn) dirtyBtn.addEventListener("click", doExport);
+
+  var importFile = $("#import-file");
+  $("#import-btn").addEventListener("click", function () { importFile.click(); });
+  importFile.addEventListener("change", function () {
+    var file = importFile.files && importFile.files[0];
+    importFile.value = "";
+    if (!file) return;
+    file.text().then(function (text) {
+      var imported;
+      try { imported = parseImportedLibrary(text); }
+      catch (e) {
+        setNotice("Esse arquivo não é uma biblioteca válida de cartões. Confira se escolheu o JSON exportado pelo aplicativo.");
+        renderLibrary();
+        return;
+      }
+      var box = $("#import-confirm");
+      box.innerHTML =
+        '<div class="dirty-banner" role="group" aria-label="Confirmar importação">' +
+        "<strong>Arquivo com " + imported.length + (imported.length === 1 ? " cartão" : " cartões") + ".</strong> " +
+        "Como quer importar? Substituir apaga a biblioteca atual deste aparelho; adicionar mantém os cartões atuais e junta os do arquivo." +
+        '<div class="row" style="margin-top:0.6rem">' +
+        '<button type="button" class="btn btn-primary" id="import-replace">Substituir biblioteca atual</button>' +
+        '<button type="button" class="btn btn-outline" id="import-merge">Adicionar aos cartões atuais</button>' +
+        '<button type="button" class="btn btn-outline" id="import-cancel">Cancelar</button>' +
+        "</div></div>";
+      $("#import-cancel").addEventListener("click", function () { box.innerHTML = ""; });
+      $("#import-replace").addEventListener("click", function () {
+        library.cards = imported;
+        library.dirty = false;
+        library.exportedAt = new Date().toISOString();
+        saveLibrary(false);
+        setNotice("Biblioteca importada: " + imported.length + (imported.length === 1 ? " cartão." : " cartões."));
+        renderLibrary();
+      });
+      $("#import-merge").addEventListener("click", function () {
+        var existing = {};
+        library.cards.forEach(function (c) { existing[c.id] = true; });
+        imported.forEach(function (c) {
+          if (existing[c.id]) c.id = cardUid();
+          existing[c.id] = true;
+          library.cards.push(c);
+        });
+        saveLibrary(true);
+        setNotice("Cartões do arquivo adicionados à biblioteca. Exporte de novo quando terminar para enviar tudo junto.");
+        renderLibrary();
+      });
+    }).catch(function () {
+      setNotice("Não foi possível ler esse arquivo. Tente de novo.");
+      renderLibrary();
+    });
+  });
+
+  var restoreBtn = $("#restore-btn");
+  if (restoreBtn) restoreBtn.addEventListener("click", function () {
+    var seeds = makeSeedCards();
+    var updated = 0;
+    seeds.forEach(function (seed) {
+      var found = null;
+      library.cards.forEach(function (c) {
+        if (!found && (c.seedKey === seed.seedKey ||
+            (c.isExample && c.locality === seed.locality && (c.number === seed.number || (seed.seedKey === "terr-4" && c.number === "0"))))) {
+          found = c;
+        }
+      });
+      if (found) {
+        found.seedKey = seed.seedKey; found.locality = seed.locality; found.number = seed.number;
+        found.isExample = true; found.data = seed.data; found.referenceDataUrl = null;
+        found.updatedAt = seed.updatedAt;
+      } else {
+        library.cards.push(seed);
+      }
+      updated += 1;
+    });
+    saveLibrary(true);
+    setNotice(updated > 0 ? "Os 3 cartões iniciais foram restaurados para os desenhos finais aprovados." : "Nenhum cartão inicial para restaurar.");
+    renderLibrary();
+  });
+}
+
+function renderCardList(search) {
+  var box = $("#card-list");
+  if (!box) return;
+  var term = String(search || "").trim().toLowerCase();
+  var cards = sortedCards().filter(function (card) {
+    if (!term) return true;
+    return card.locality.toLowerCase().indexOf(term) >= 0 || card.number.toLowerCase().indexOf(term) >= 0;
+  });
+  if (cards.length === 0) {
+    box.innerHTML = '<div class="panel small" style="margin-top:1.5rem"><p style="margin:0">' +
+      (library.cards.length === 0 ? "Nenhum cartão ainda." : "Nenhum cartão encontrado nessa busca.") + "</p>" +
+      (library.cards.length === 0
+        ? '<button type="button" class="btn btn-accent-outline" id="seed-btn" style="margin-top:0.75rem">Trazer os 3 cartões iniciais</button>'
+        : "") + "</div>";
+    var seedBtn = $("#seed-btn");
+    if (seedBtn) seedBtn.addEventListener("click", function () {
+      library.cards = makeSeedCards();
+      saveLibrary(true);
+      setNotice("Os 3 cartões iniciais foram adicionados.");
+      renderLibrary();
+    });
+    return;
+  }
+  box.innerHTML = '<ul class="grid-cards">' + cards.map(function (card) {
+    return '<li class="card-item">' +
+      '<button type="button" class="card-open" data-open="' + esc(card.id) + '" aria-label="Abrir cartão ' +
+      esc(card.locality) + ", território " + esc(card.number) + '">' +
+      cardSvg(normalizeData(card.data, card.locality, card.number), {}) + "</button>" +
+      '<div style="padding:0.75rem">' +
+      '<p class="small" style="font-weight:600;margin:0">' + esc(card.locality) + " · Terr. " + esc(card.number) + "</p>" +
+      '<p class="tiny dim" style="margin:0.2rem 0 0">' +
+      (card.isExample ? "Cartão inicial editável — confira e ajuste o desenho antes de imprimir · " : "") +
+      "Atualizado em " + new Date(card.updatedAt).toLocaleDateString("pt-BR") + "</p>" +
+      '<div class="row" style="margin-top:0.6rem" data-actions="' + esc(card.id) + '">' +
+      '<button type="button" class="btn btn-primary" data-open="' + esc(card.id) + '">Abrir</button>' +
+      '<button type="button" class="btn btn-outline" data-print="' + esc(card.id) + '">Folha A4</button>' +
+      '<button type="button" class="btn btn-outline" data-duplicate="' + esc(card.id) + '">Duplicar</button>' +
+      '<button type="button" class="btn btn-danger" data-delete="' + esc(card.id) + '">Excluir</button>' +
+      "</div></div></li>";
+  }).join("") + "</ul>";
+
+  $all("[data-open]", box).forEach(function (btn) {
+    btn.addEventListener("click", function () { setNotice(""); renderEditor(btn.getAttribute("data-open")); });
+  });
+  $all("[data-print]", box).forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var id = btn.getAttribute("data-print");
+      renderPrint([id, id, id], function () { renderLibrary(); });
+    });
+  });
+  $all("[data-duplicate]", box).forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var card = findCard(btn.getAttribute("data-duplicate"));
+      if (!card) return;
+      var copy = clone(card);
+      copy.id = cardUid();
+      delete copy.seedKey;
+      copy.isExample = false;
+      copy.updatedAt = new Date().toISOString();
+      library.cards.push(copy);
+      saveLibrary(true);
+      setNotice("Cartão duplicado.");
+      renderLibrary();
+    });
+  });
+  $all("[data-delete]", box).forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var id = btn.getAttribute("data-delete");
+      var actions = $('[data-actions="' + id + '"]', box);
+      if (!actions) return;
+      actions.innerHTML =
+        '<button type="button" class="btn btn-danger-solid" id="confirm-delete">Excluir mesmo</button>' +
+        '<button type="button" class="btn btn-outline" id="cancel-delete">Cancelar</button>';
+      $("#cancel-delete", actions).addEventListener("click", function () { renderCardList(search); });
+      $("#confirm-delete", actions).addEventListener("click", function () {
+        library.cards = library.cards.filter(function (c) { return c.id !== id; });
+        saveLibrary(true);
+        setNotice("Cartão excluído.");
+        renderLibrary();
+      });
+    });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Editor do cartão                                                   */
+/* ------------------------------------------------------------------ */
+var TOOLS = [
+  { key: "select", label: "Mover", hint: "Pegue no pontinho para mover só aquele canto. Pegue no meio de um trecho — da via, da borda do quarteirão ou da linha de referência — para esticar só aquela linha: os dois extremos do trecho acompanham juntos, as linhas vizinhas esticam e o resto fica no lugar. Pegue no meio do quarteirão ou da forma para mover o objeto todo; para mover uma via ou linha inteira, ligue “Mover objeto todo” logo abaixo do cartão e pegue no meio da linha. Os pontinhos têm área de toque ampliada e prioridade: tocando perto de um deles, é ele que se move. Nas formas, pegue no corpo para mover, nos cantos para redimensionar e na alça ↻ acima para girar. Ao arrastar, uma lupa ampliada aparece acima do dedo. Para precisão, amplie com os botões +/− ou pinça de dois dedos, navegue com Mover vista e volte com Ajustar à tela." },
+  { key: "area", label: "Área", hint: "Toque nos cantos da área do território, acompanhando a referência. Toque no primeiro ponto ou em Concluir para fechar." },
+  { key: "road", label: "Via", hint: "Toque ao longo da rua/estrada para traçar a via sobre a referência e toque em Concluir." },
+  { key: "ref", label: "Ponto de referência", hint: "Toque no local do ponto. Depois arraste o nome para onde ficar legível e edite o texto abaixo." },
+  { key: "label", label: "Nome de via", hint: "Toque onde o nome da via deve ficar. Depois edite o texto e gire para acompanhar a rua." },
+  { key: "reference", label: "Referência", hint: "Arraste a imagem de referência para alinhar com o cartão. Ajuste tamanho e transparência no painel Referência." }
+];
+
+var E = null; /* estado do editor aberto */
+function editorSelected() {
+  if (!E) return null;
+  var found = null;
+  E.data.elements.forEach(function (el) { if (el.id === E.selectedId) found = el; });
+  return found;
+}
+
+function renderEditor(cardId) {
+  var card = findCard(cardId);
+  if (!card) { renderLibrary(); return; }
+  E = {
+    card: card,
+    data: normalizeData(clone(card.data), card.locality, card.number),
+    tool: "select", dragScope: "segment", shapesOpen: false, pendingShape: "rect",
+    selectedId: null, draft: [], roadWidth: 5,
+    past: [], future: [], loupe: null,
+    zoom: 1, panMode: false, scrollPos: { left: 0, top: 0 },
+    pointers: new Map(), pinch: null, pan: null, pendingScroll: null,
+    drag: null, lastPatch: { key: "", at: 0 },
+    saveTimer: null, saveState: "idle", fieldError: "", notice: ""
+  };
+  E.lastSavedJson = JSON.stringify(E.data);
+
+  $("#app").innerHTML =
+    '<main class="wrap" style="padding-left:0.75rem;padding-right:0.75rem">' +
+    '<div class="row" style="padding-top:1rem">' +
+    '<button type="button" class="btn btn-outline" id="back-btn">← Cartões</button>' +
+    '<p id="editor-title" class="small" style="font-weight:600;margin:0;flex:1;min-width:0"></p>' +
+    '<span id="save-status" role="status" class="tiny dim"></span>' +
+    "</div>" +
+    '<div id="editor-notice"></div>' +
+
+    '<div class="row" style="margin-top:0.75rem" role="group" aria-label="Zoom do cartão">' +
+    '<button type="button" class="btn btn-outline" id="zoom-out" aria-label="Diminuir zoom" style="min-width:44px;font-size:1.15rem;font-weight:700">−</button>' +
+    '<span id="zoom-label" aria-live="polite" class="small" style="min-width:3.5rem;text-align:center;font-weight:700">100%</span>' +
+    '<button type="button" class="btn btn-outline" id="zoom-in" aria-label="Aumentar zoom" style="min-width:44px;font-size:1.15rem;font-weight:700">+</button>' +
+    '<button type="button" class="btn btn-outline" id="zoom-reset" aria-label="Voltar ao tamanho normal, ajustar à tela">Ajustar à tela</button>' +
+    '<button type="button" class="btn btn-outline" id="pan-btn" aria-pressed="false" aria-label="Mover vista: arrastar para navegar pelo cartão ampliado sem mover elementos">✋ Mover vista</button>' +
+    '<span id="zoom-tip" class="tiny dim hidden">Pinça com dois dedos amplia e move a vista.</span>' +
+    "</div>" +
+
+    '<div style="position:relative;margin-top:0.5rem">' +
+    '<div id="zoom-box" class="zoom-box"><div id="zoom-inner" style="width:100%"><div id="svg-box" class="svg-box"></div></div></div>' +
+    '<div id="loupe-box"></div>' +
+    "</div>" +
+    '<p class="tiny dim" style="text-align:center;margin:0.35rem 0 0">Cartão de 14,5 × 9 cm — o desenho fica dentro do cartão, sem cortar o cabeçalho.</p>' +
+    '<p id="scope-banner" class="small" style="margin:0.5rem 0 0;border-radius:0.5rem;background:var(--accent-soft);padding:0.5rem 0.75rem;text-align:center;font-weight:600"></p>' +
+    '<div id="scope-box"></div>' +
+
+    '<div class="row" style="margin-top:0.75rem" role="group" aria-label="Desfazer e refazer">' +
+    '<button type="button" class="btn btn-primary btn-big" id="undo-btn" aria-label="Desfazer última alteração" style="flex:1">↩ Desfazer</button>' +
+    '<button type="button" class="btn btn-accent-outline btn-big" id="redo-btn" aria-label="Refazer alteração desfeita" style="flex:1;border-width:2px">Refazer ↪</button>' +
+    "</div>" +
+
+    '<div id="tools-box"></div>' +
+    '<div id="selected-box"></div>' +
+    '<div id="ref-panel-box"></div>' +
+    '<div id="settings-box"></div>' +
+
+    '<div class="row" style="margin-top:1.25rem">' +
+    '<button type="button" class="btn btn-primary" id="print-btn" style="padding:0.8rem 1.25rem">Folha A4 para imprimir</button>' +
+    '<button type="button" class="btn btn-accent-outline" id="png-btn" style="padding:0.8rem 1.25rem">Baixar imagem do cartão</button>' +
+    "</div>" +
+    '<p class="tiny dim">A imagem baixada é só o cartão limpo, para compartilhar com quem vai ao local. A referência por baixo nunca entra na imagem nem na folha. Ao terminar, volte aos cartões e exporte a biblioteca para enviar o arquivo JSON de volta.</p>' +
+    "</main>";
+
+  $("#back-btn").addEventListener("click", function () {
+    flushEditorSave();
+    E = null;
+    renderLibrary();
+  });
+  $("#undo-btn").addEventListener("click", editorUndo);
+  $("#redo-btn").addEventListener("click", editorRedo);
+  $("#zoom-out").addEventListener("click", function () { zoomTo(E.zoom / 1.3); });
+  $("#zoom-in").addEventListener("click", function () { zoomTo(E.zoom * 1.3); });
+  $("#zoom-reset").addEventListener("click", resetZoom);
+  $("#pan-btn").addEventListener("click", function () {
+    E.panMode = !E.panMode;
+    updateEditorChrome();
+    updateSvg();
+  });
+  $("#print-btn").addEventListener("click", function () {
+    flushEditorSave();
+    var id = E.card.id;
+    renderPrint([id, id, id], function () { renderEditor(id); });
+  });
+  $("#png-btn").addEventListener("click", exportCardPng);
+
+  bindZoomGestures();
+  bindSvgPointer();
+  renderTools();
+  renderSelectedPanel();
+  renderRefPanel();
+  renderSettingsPanel();
+  updateEditorChrome();
+  updateSvg();
+  window.scrollTo(0, 0);
+}
+
+function updateEditorChrome() {
+  if (!E) return;
+  $("#editor-title").innerHTML = esc(E.data.locality || "Sem localidade") + " · Terr. " + esc(E.data.number) +
+    (E.card.isExample ? ' <span class="dim" style="font-weight:400">(cartão inicial editável)</span>' : "");
+  var status = $("#save-status");
+  status.textContent = E.saveState === "saving" ? "Salvando…"
+    : E.saveState === "saved" ? "Salvo neste aparelho ✓"
+    : E.saveState === "error" ? "Confira localidade/número para salvar" : "";
+  $("#editor-notice").innerHTML = E.notice ? '<p role="status" class="notice">' + esc(E.notice) + "</p>" : "";
+  $("#zoom-label").textContent = Math.round(E.zoom * 100) + "%";
+  $("#zoom-out").disabled = E.zoom <= 1;
+  $("#zoom-in").disabled = E.zoom >= 4;
+  $("#zoom-tip").classList.toggle("hidden", E.zoom <= 1);
+  var panBtn = $("#pan-btn");
+  panBtn.setAttribute("aria-pressed", String(E.panMode));
+  panBtn.className = "btn " + (E.panMode ? "btn-primary" : "btn-outline");
+  var zoomBox = $("#zoom-box");
+  zoomBox.style.maxHeight = E.zoom > 1 ? "72vh" : "";
+  zoomBox.style.cursor = E.panMode ? "grab" : "";
+  $("#scope-banner").textContent = E.dragScope === "segment"
+    ? "Pontinho move só o canto · meio do trecho estica só aquela linha · meio do quarteirão ou da forma move tudo."
+    : "Objeto todo ligado: pegar no meio da linha move o objeto inteiro. O pontinho continua movendo só o canto.";
+  var scopeBox = $("#scope-box");
+  if (E.tool === "select") {
+    scopeBox.innerHTML =
+      '<div class="panel scope-grid" style="margin-top:0.5rem;padding:0.5rem" role="group" aria-label="Ao pegar no meio de uma linha">' +
+      '<span class="scope-title">Ao pegar no meio de uma linha:</span>' +
+      '<button type="button" class="scope-btn" id="scope-segment" aria-pressed="' + (E.dragScope === "segment") +
+      '" aria-label="Esticar só o trecho pegado, sem mover o objeto todo">↔ Esticar só o trecho</button>' +
+      '<button type="button" class="scope-btn" id="scope-whole" aria-pressed="' + (E.dragScope === "whole") +
+      '" aria-label="Mover o objeto todo ao pegar no meio da linha">✥ Mover objeto todo</button></div>';
+    $("#scope-segment").addEventListener("click", function () { E.dragScope = "segment"; updateEditorChrome(); });
+    $("#scope-whole").addEventListener("click", function () { E.dragScope = "whole"; updateEditorChrome(); });
+  } else {
+    scopeBox.innerHTML = "";
+  }
+  $("#undo-btn").disabled = E.past.length === 0;
+  $("#redo-btn").disabled = E.future.length === 0;
+}
+
+function updateSvg() {
+  if (!E) return;
+  $("#svg-box").innerHTML = cardSvg(E.data, {
+    interactive: !E.panMode, showHandles: true,
+    referenceUrl: E.card.referenceDataUrl,
+    selectedId: E.selectedId,
+    draft: E.draft,
+    draftKind: E.tool === "area" || E.tool === "road" ? E.tool : null
+  });
+  updateLoupe();
+}
+
+function updateLoupe() {
+  var box = $("#loupe-box");
+  if (!box) return;
+  if (!E || !E.loupe) { box.innerHTML = ""; return; }
+  var container = $("#zoom-box");
+  var viewWidth = container ? container.clientWidth : 0;
+  var left = clamp((E.loupe.x / W) * viewWidth * E.zoom - E.scrollPos.left, 104, Math.max(104, viewWidth - 104));
+  var top = (E.loupe.y / H) * viewWidth * E.zoom * (H / W) - E.scrollPos.top;
+  var transform = top > 240 ? "translate(-50%, calc(-100% - 64px))" : "translate(-50%, 64px)";
+  box.innerHTML =
+    '<div class="loupe" aria-hidden="true" style="left:' + left + "px;top:" + top + "px;transform:" + transform +
+    ";background:" + esc(E.data.bg) + '">' +
+    cardSvg(E.data, {
+      decorative: true, showHandles: true, referenceUrl: E.card.referenceDataUrl,
+      selectedId: E.selectedId,
+      viewBox: (E.loupe.x - 160) + " " + (E.loupe.y - 126) + " 320 252"
+    }) +
+    '<div class="cross-v"></div><div class="cross-h"></div><div class="cross-ring"></div>' +
+    '<span class="loupe-tag">Lupa</span></div>';
+}
+
+/* Salvamento automático no navegador (agrupando edições rápidas). */
+function scheduleEditorSave() {
+  if (!E) return;
+  var json = JSON.stringify(E.data);
+  if (json === E.lastSavedJson) return;
+  if (!E.data.locality.trim()) {
+    E.saveState = "error"; E.fieldError = "Informe a localidade para salvar o cartão.";
+    updateEditorChrome(); return;
+  }
+  if (!E.data.number.trim()) {
+    E.saveState = "error"; E.fieldError = "Informe o número do território para salvar o cartão.";
+    updateEditorChrome(); return;
+  }
+  E.fieldError = "";
+  E.saveState = "saving";
+  updateEditorChrome();
+  clearTimeout(E.saveTimer);
+  E.saveTimer = setTimeout(flushEditorSave, 500);
+}
+function flushEditorSave() {
+  if (!E) return;
+  clearTimeout(E.saveTimer);
+  if (!E.data.locality.trim() || !E.data.number.trim()) return;
+  /* Sem alteração de verdade, não marca como "não exportado" nem reordena. */
+  if (JSON.stringify(E.data) === E.lastSavedJson) { E.saveState = "saved"; updateEditorChrome(); return; }
+  E.card.locality = E.data.locality.trim();
+  E.card.number = E.data.number.trim();
+  E.card.data = clone(E.data);
+  E.card.updatedAt = new Date().toISOString();
+  if (saveLibrary(true)) {
+    E.lastSavedJson = JSON.stringify(E.data);
+    E.saveState = "saved";
+  } else {
+    E.saveState = "error";
+    E.notice = storageError;
+  }
+  updateEditorChrome();
+}
+function setEditorData(next) {
+  E.data = next;
+  updateSvg();
+  scheduleEditorSave();
+}
+function pushHistory(snapshot) {
+  E.past = E.past.concat([snapshot]).slice(-80);
+  E.future = [];
+  updateEditorChrome();
+}
+function commitData(next) {
+  pushHistory(JSON.stringify(E.data));
+  setEditorData(next);
+}
+function setDataWithHistory(next, key) {
+  var now = Date.now();
+  if (E.lastPatch.key !== key || now - E.lastPatch.at > 1500) pushHistory(JSON.stringify(E.data));
+  E.lastPatch = { key: key, at: now };
+  setEditorData(next);
+}
+function editorUndo() {
+  var previous = E.past[E.past.length - 1];
+  if (!previous) return;
+  E.past = E.past.slice(0, -1);
+  E.future = [JSON.stringify(E.data)].concat(E.future).slice(0, 80);
+  E.draft = []; E.selectedId = null;
+  setEditorData(JSON.parse(previous));
+  renderTools(); renderSelectedPanel(); renderSettingsPanel(); renderRefPanel(); updateEditorChrome();
+}
+function editorRedo() {
+  var next = E.future[0];
+  if (!next) return;
+  E.future = E.future.slice(1);
+  E.past = E.past.concat([JSON.stringify(E.data)]).slice(-80);
+  E.draft = []; E.selectedId = null;
+  setEditorData(JSON.parse(next));
+  renderTools(); renderSelectedPanel(); renderSettingsPanel(); renderRefPanel(); updateEditorChrome();
+}
+function patchElement(id, patch) {
+  var next = clone(E.data);
+  next.elements = next.elements.map(function (el) {
+    if (el.id !== id) return el;
+    var merged = {};
+    Object.keys(el).forEach(function (k) { merged[k] = el[k]; });
+    Object.keys(patch).forEach(function (k) {
+      if (patch[k] === undefined) delete merged[k]; else merged[k] = patch[k];
+    });
+    return merged;
+  });
+  setDataWithHistory(next, "el:" + id + ":" + Object.keys(patch).join(","));
+}
+
+function renderTools() {
+  if (!E) return;
+  var active = null;
+  TOOLS.forEach(function (t) { if (t.key === E.tool) active = t; });
+  var html = '<div class="row" style="margin-top:1rem" role="group" aria-label="Ferramentas de desenho">';
+  TOOLS.forEach(function (t) {
+    html += '<button type="button" class="chip" data-tool="' + t.key + '" aria-pressed="' + (E.tool === t.key) + '">' + esc(t.label) + "</button>";
+  });
+  html += '<button type="button" class="chip" id="shapes-btn" aria-expanded="' + E.shapesOpen + '" aria-pressed="' +
+    (E.tool === "shape") + '" aria-label="Formas: adicionar quadrado, retângulo, círculo, elipse ou triângulo">⬜ Formas</button></div>';
+  if (E.shapesOpen) {
+    html += '<div class="panel row" style="margin-top:0.75rem" role="group" aria-label="Escolher forma para adicionar">';
+    Object.keys(SHAPE_LABELS).forEach(function (kind) {
+      html += '<button type="button" class="shape-btn" data-shape="' + kind + '" aria-label="Adicionar ' +
+        esc(SHAPE_LABELS[kind].toLowerCase()) + '"><span class="glyph" aria-hidden="true">' + SHAPE_GLYPHS[kind] +
+        "</span>" + esc(SHAPE_LABELS[kind]) + "</button>";
+    });
+    html += '<p class="tiny dim" style="width:100%;margin:0">Escolha a forma e toque no cartão onde ela deve ficar. ' +
+      "Ela entra na cor da área, abaixo das vias, dos pontos e dos nomes, como um quarteirão.</p></div>";
+  }
+  html += '<p class="small dim" style="margin:0.5rem 0 0">' + esc(E.tool === "shape"
+    ? "Toque no cartão onde quer colocar o " + SHAPE_LABELS[E.pendingShape].toLowerCase() +
+      ". Depois pegue no corpo para mover, nos cantos para redimensionar e na alça ↻ acima para girar."
+    : (active ? active.hint : "")) + "</p>";
+  if ((E.tool === "area" || E.tool === "road") && E.draft.length > 0) {
+    html += '<div class="panel row" style="margin-top:0.75rem">' +
+      '<span class="small" style="font-weight:600">' + (E.tool === "area" ? "Área" : "Via") + ": " + E.draft.length +
+      " ponto" + (E.draft.length > 1 ? "s" : "") + "</span>" +
+      '<button type="button" class="btn btn-primary" id="draft-finish">Concluir ' + (E.tool === "area" ? "área" : "via") + "</button>" +
+      '<button type="button" class="btn btn-outline" id="draft-undo-point">Desfazer ponto</button>' +
+      '<button type="button" class="btn btn-outline" id="draft-cancel">Cancelar</button>' +
+      (E.tool === "road"
+        ? '<label class="slider-row" style="margin-left:auto">Espessura' +
+          '<input type="range" id="road-width" aria-label="Espessura da via" min="2" max="14" step="1" value="' + E.roadWidth + '" />' +
+          '<span id="road-width-value">' + E.roadWidth + "</span></label>"
+        : "") + "</div>";
+  } else if (E.tool === "road") {
+    html += '<label class="slider-row" style="margin-top:0.75rem">Espessura da próxima via' +
+      '<input type="range" id="road-width" aria-label="Espessura da próxima via" min="2" max="14" step="1" value="' + E.roadWidth + '" />' +
+      '<span id="road-width-value">' + E.roadWidth + "</span></label>";
+  }
+  $("#tools-box").innerHTML = html;
+  $all("[data-tool]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      E.tool = btn.getAttribute("data-tool");
+      E.draft = []; E.shapesOpen = false;
+      renderTools(); updateEditorChrome(); updateSvg();
+    });
+  });
+  $("#shapes-btn").addEventListener("click", function () { E.shapesOpen = !E.shapesOpen; renderTools(); });
+  $all("[data-shape]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      E.pendingShape = btn.getAttribute("data-shape");
+      E.tool = "shape"; E.draft = []; E.shapesOpen = false;
+      renderTools(); updateEditorChrome(); updateSvg();
+    });
+  });
+  var finish = $("#draft-finish");
+  if (finish) finish.addEventListener("click", finishDraft);
+  var undoPoint = $("#draft-undo-point");
+  if (undoPoint) undoPoint.addEventListener("click", function () {
+    E.draft = E.draft.slice(0, -1); renderTools(); updateSvg();
+  });
+  var cancel = $("#draft-cancel");
+  if (cancel) cancel.addEventListener("click", function () { E.draft = []; renderTools(); updateSvg(); });
+  var width = $("#road-width");
+  if (width) width.addEventListener("input", function () {
+    E.roadWidth = Number(width.value);
+    $("#road-width-value").textContent = E.roadWidth;
+  });
+}
+
+function finishDraft() {
+  var el = null;
+  if (E.tool === "area" && E.draft.length >= 3) {
+    el = { id: uid(), kind: "area", points: E.draft };
+  } else if (E.tool === "road" && E.draft.length >= 2) {
+    el = { id: uid(), kind: "road", points: E.draft, width: E.roadWidth };
+  } else {
+    E.notice = E.tool === "area" ? "A área precisa de pelo menos 3 pontos." : "A via precisa de pelo menos 2 pontos.";
+    updateEditorChrome();
+    return;
+  }
+  var next = clone(E.data);
+  next.elements.push(el);
+  commitData(next);
+  E.selectedId = el.id;
+  E.draft = []; E.tool = "select";
+  renderTools(); renderSelectedPanel(); updateEditorChrome(); updateSvg();
+}
+
+function sliderRow(label, ariaLabel, min, max, value, suffix) {
+  return '<label class="slider-row">' + esc(label) +
+    '<input type="range" data-slider="' + esc(ariaLabel) + '" aria-label="' + esc(ariaLabel) +
+    '" min="' + min + '" max="' + max + '" value="' + value + '" />' +
+    '<span data-slider-value="' + esc(ariaLabel) + '">' + value + (suffix || "") + "</span></label>";
+}
+function bindSlider(ariaLabel, suffix, onChange) {
+  var input = $('[data-slider="' + ariaLabel + '"]');
+  if (!input) return;
+  input.addEventListener("input", function () {
+    var valueEl = $('[data-slider-value="' + ariaLabel + '"]');
+    if (valueEl) valueEl.textContent = input.value + (suffix || "");
+    onChange(Number(input.value));
+  });
+}
+
+function renderSelectedPanel() {
+  if (!E) return;
+  var box = $("#selected-box");
+  var selected = editorSelected();
+  if (!selected) { box.innerHTML = ""; return; }
+  var title = selected.kind === "area" ? "Área selecionada"
+    : selected.kind === "road" ? "Via selecionada"
+    : selected.kind === "ref" ? "Ponto de referência"
+    : selected.kind === "shape" ? "Forma selecionada — " + SHAPE_LABELS[selected.shape]
+    : "Nome de via";
+  var html = '<section class="panel" aria-label="Elemento selecionado" style="margin-top:1rem">' +
+    '<div class="row"><h2 class="small" style="flex:1;margin:0">' + esc(title) + "</h2>" +
+    (selected.kind === "shape"
+      ? '<button type="button" class="btn btn-outline" id="dup-shape" aria-label="Duplicar forma selecionada">Duplicar</button>' : "") +
+    '<button type="button" class="btn btn-danger" id="delete-selected"' +
+    (selected.kind === "shape" ? ' aria-label="Remover forma selecionada"' : "") + ">Apagar</button></div>";
+
+  if (selected.kind === "ref") {
+    html += '<div class="grid-2" style="margin-top:0.75rem">' +
+      '<label class="field">Nome do ponto (Enter quebra a linha)' +
+      '<textarea id="ref-name" aria-label="Nome do ponto de referência" rows="2">' + esc(selected.name) + "</textarea></label>" +
+      '<div style="display:grid;gap:0.75rem">' +
+      sliderRow("Tamanho do nome", "Tamanho do nome do ponto", 18, 48, selected.size) +
+      '<label class="field">Alinhamento do nome<select id="ref-align" aria-label="Alinhamento do nome do ponto">' +
+      '<option value="start"' + (selected.align === "start" ? " selected" : "") + ">À direita da linha</option>" +
+      '<option value="middle"' + (selected.align === "middle" ? " selected" : "") + ">Centralizado</option>" +
+      '<option value="end"' + (selected.align === "end" ? " selected" : "") + ">À esquerda da linha</option></select></label>" +
+      '<label class="check-row"><input type="checkbox" id="ref-bend" aria-label="Linha de ligação com cotovelo"' +
+      (typeof selected.bendX === "number" && typeof selected.bendY === "number" ? " checked" : "") +
+      " /> Linha com cotovelo (horizontal junto ao nome, depois diagonal)</label>" +
+      "</div>" +
+      '<p class="tiny dim" style="margin:0">Pegue no meio de um trecho da linha de ligação para esticar só aquele trecho — o outro lado fica no lugar. Para arrastar tudo junto (ponto, cotovelo e nome), ligue “Mover objeto todo” abaixo do cartão. Pegue no pontinho para mover só o ponto, no círculo branco para ajustar onde a linha dobra, e no nome para posicioná-lo onde ficar legível.</p>' +
+      "</div>";
+  }
+  if (selected.kind === "label") {
+    html += '<div class="grid-3" style="margin-top:0.75rem">' +
+      '<label class="field">Texto<input id="label-text" aria-label="Texto do nome de via" value="' + esc(selected.text) + '" /></label>' +
+      sliderRow("Girar", "Rotação do nome de via", -90, 90, selected.rotation, "°") +
+      sliderRow("Tamanho", "Tamanho do nome de via", 18, 52, selected.size) +
+      "</div>";
+  }
+  if (selected.kind === "road") {
+    html += '<div class="row" style="margin-top:0.75rem;gap:1rem">' +
+      sliderRow("Espessura", "Espessura da via selecionada", 2, 16, selected.width) +
+      '<label class="check-row"><input type="checkbox" id="road-dashed" aria-label="Via tracejada"' +
+      (selected.dashed ? " checked" : "") + " /> Tracejada (continuação)</label>" +
+      '<p class="tiny dim" style="width:100%;margin:0">Pegue no meio de um trecho da via (losanguinho verde) para esticar só aquela linha, sem sair o resto do lugar; pegue num ponto branco para mover só aquele canto. Para mover a via toda, ligue “Mover objeto todo” abaixo do cartão.</p></div>';
+  }
+  if (selected.kind === "area") {
+    html += '<p class="tiny dim" style="margin:0.5rem 0 0">Pegue no meio de uma borda do quarteirão (losanguinho verde) para esticar só aquela borda — por exemplo, estender o quarteirão até encostar na via — sem mover o resto. Pegue no meio do preenchimento para arrastar a área toda e num ponto branco para mover só aquele canto do contorno.</p>';
+  }
+  if (selected.kind === "shape") {
+    html += '<div style="display:grid;gap:1rem;margin-top:0.75rem"><div>' +
+      '<p class="small" style="font-weight:600;margin:0">Preenchimento</p>' +
+      '<div class="row" style="margin-top:0.5rem">' +
+      '<button type="button" class="btn ' + (selected.fill === undefined ? "btn-primary" : "btn-outline") +
+      '" id="shape-fill-area" aria-pressed="' + (selected.fill === undefined) + '" aria-label="Preenchimento na cor da área">Cor da área</button>' +
+      '<button type="button" class="btn ' + (selected.fill === "none" ? "btn-primary" : "btn-outline") +
+      '" id="shape-fill-none" aria-pressed="' + (selected.fill === "none") + '" aria-label="Sem preenchimento">Sem preenchimento</button>' +
+      '<label class="row small">Outra cor <input type="color" class="color-input" id="shape-fill-color" aria-label="Escolher cor de preenchimento da forma" value="' +
+      esc(selected.fill && selected.fill !== "none" ? selected.fill : E.data.areaColor) + '" /></label>' +
+      "</div></div>" +
+      '<div class="row" style="gap:1rem">' +
+      '<label class="check-row small" style="font-weight:600"><input type="checkbox" id="shape-stroke" aria-label="Borda da forma"' +
+      (selected.stroke ? " checked" : "") + " /> Borda</label>" +
+      (selected.stroke
+        ? '<label class="row small">Cor da borda <input type="color" class="color-input" id="shape-stroke-color" aria-label="Escolher cor da borda da forma" value="' + esc(selected.stroke) + '" /></label>' +
+          sliderRow("Espessura da borda", "Espessura da borda da forma", 1, 10, selected.strokeWidth || 3)
+        : "") +
+      "</div>" +
+      '<div class="grid-3">' +
+      (selected.shape === "square" || selected.shape === "circle"
+        ? sliderRow("Tamanho", "Tamanho da forma", 40, 700, Math.round(selected.w))
+        : sliderRow("Largura", "Largura da forma", 40, 1000, Math.round(selected.w)) +
+          sliderRow("Altura", "Altura da forma", 40, 700, Math.round(selected.h))) +
+      sliderRow("Girar", "Rotação da forma", -180, 180, Math.round(selected.rotation), "°") +
+      "</div>" +
+      '<p class="tiny dim" style="margin:0">Pegue no corpo da forma para mover; nos pontos brancos dos cantos para redimensionar (o canto oposto fica parado); na alça verde ↻ acima para girar, com encaixe a cada 15°. Duplicar cria uma cópia ao lado e Apagar remove — desfazer traz de volta.</p>' +
+      "</div>";
+  }
+  html += "</section>";
+  box.innerHTML = html;
+
+  $("#delete-selected").addEventListener("click", function () {
+    var next = clone(E.data);
+    next.elements = next.elements.filter(function (el) { return el.id !== selected.id; });
+    commitData(next);
+    E.selectedId = null;
+    renderSelectedPanel(); updateSvg();
+  });
+  var dup = $("#dup-shape");
+  if (dup) dup.addEventListener("click", function () {
+    var copy = clone(selected);
+    copy.id = uid();
+    copy.cx = clamp(selected.cx + 40, 40, W - 40);
+    copy.cy = clamp(selected.cy + 40, HEADER_H + 40, H - 40);
+    var next = clone(E.data);
+    next.elements.push(copy);
+    commitData(next);
+    E.selectedId = copy.id;
+    renderSelectedPanel(); updateSvg();
+  });
+
+  if (selected.kind === "ref") {
+    $("#ref-name").addEventListener("input", function (e) { patchElement(selected.id, { name: e.target.value }); });
+    bindSlider("Tamanho do nome do ponto", "", function (v) { patchElement(selected.id, { size: v }); });
+    $("#ref-align").addEventListener("change", function (e) { patchElement(selected.id, { align: e.target.value }); });
+    $("#ref-bend").addEventListener("change", function (e) {
+      if (e.target.checked) {
+        patchElement(selected.id, {
+          bendX: Math.round((selected.lx + selected.x) / 2),
+          bendY: Math.round(selected.ly - 10)
+        });
+      } else {
+        patchElement(selected.id, { bendX: undefined, bendY: undefined });
+      }
+    });
+  }
+  if (selected.kind === "label") {
+    $("#label-text").addEventListener("input", function (e) { patchElement(selected.id, { text: e.target.value }); });
+    bindSlider("Rotação do nome de via", "°", function (v) { patchElement(selected.id, { rotation: v }); });
+    bindSlider("Tamanho do nome de via", "", function (v) { patchElement(selected.id, { size: v }); });
+  }
+  if (selected.kind === "road") {
+    bindSlider("Espessura da via selecionada", "", function (v) { patchElement(selected.id, { width: v }); });
+    $("#road-dashed").addEventListener("change", function (e) { patchElement(selected.id, { dashed: e.target.checked }); });
+  }
+  if (selected.kind === "shape") {
+    $("#shape-fill-area").addEventListener("click", function () { patchElement(selected.id, { fill: undefined }); renderSelectedPanel(); });
+    $("#shape-fill-none").addEventListener("click", function () { patchElement(selected.id, { fill: "none" }); renderSelectedPanel(); });
+    $("#shape-fill-color").addEventListener("input", function (e) { patchElement(selected.id, { fill: e.target.value }); });
+    $("#shape-stroke").addEventListener("change", function (e) {
+      patchElement(selected.id, { stroke: e.target.checked ? "#111111" : undefined });
+      renderSelectedPanel();
+    });
+    var strokeColor = $("#shape-stroke-color");
+    if (strokeColor) strokeColor.addEventListener("input", function (e) { patchElement(selected.id, { stroke: e.target.value }); });
+    bindSlider("Espessura da borda da forma", "", function (v) { patchElement(selected.id, { strokeWidth: v }); });
+    bindSlider("Tamanho da forma", "", function (v) { patchElement(selected.id, { w: v, h: v }); });
+    bindSlider("Largura da forma", "", function (v) { patchElement(selected.id, { w: v }); });
+    bindSlider("Altura da forma", "", function (v) { patchElement(selected.id, { h: v }); });
+    bindSlider("Rotação da forma", "°", function (v) { patchElement(selected.id, { rotation: v }); });
+  }
+}
+
+function renderRefPanel() {
+  if (!E) return;
+  var hasRef = Boolean(E.card.referenceDataUrl);
+  var html = '<details class="panel" style="margin-top:1rem"' + (hasRef ? "" : " open") + ">" +
+    "<summary>Imagem de referência (print do mapa)</summary>" +
+    '<div style="display:grid;gap:0.75rem;margin-top:0.75rem">' +
+    '<p class="small dim" style="margin:0">Suba o print com a área demarcada. Ele fica por baixo para você desenhar por cima e não sai na impressão nem na imagem baixada.</p>' +
+    '<input type="file" id="ref-file" accept="image/jpeg,image/png,image/webp" class="hidden" aria-label="Enviar imagem de referência" />' +
+    '<div class="row"><button type="button" class="btn btn-primary" id="ref-upload">' +
+    (hasRef ? "Trocar imagem" : "Enviar print do mapa") + "</button>" +
+    (hasRef ? '<button type="button" class="btn btn-danger" id="ref-remove">Remover referência</button>' : "") +
+    "</div>";
+  if (hasRef && E.data.ref) {
+    html += '<div class="grid-3">' +
+      '<label class="check-row"><input type="checkbox" id="ref-visible" aria-label="Mostrar imagem de referência"' +
+      (E.data.ref.visible ? " checked" : "") + " /> Mostrar por baixo</label>" +
+      sliderRow("Transparência", "Transparência da referência", 10, 100, Math.round(E.data.ref.opacity * 100)) +
+      sliderRow("Tamanho", "Tamanho da referência", 30, 220, Math.round((E.data.ref.w / W) * 100)) +
+      '<p class="tiny dim" style="margin:0">Use a ferramenta <strong>Referência</strong> e arraste a imagem para alinhar a área demarcada com o espaço do cartão.</p>' +
+      "</div>";
+  }
+  html += "</div></details>";
+  $("#ref-panel-box").innerHTML = html;
+
+  var fileInput = $("#ref-file");
+  $("#ref-upload").addEventListener("click", function () { fileInput.click(); });
+  fileInput.addEventListener("change", function () {
+    var file = fileInput.files && fileInput.files[0];
+    fileInput.value = "";
+    if (file) uploadReference(file);
+  });
+  var remove = $("#ref-remove");
+  if (remove) remove.addEventListener("click", function () {
+    E.card.referenceDataUrl = null;
+    var next = clone(E.data);
+    next.ref = null;
+    commitData(next);
+    flushEditorSave();
+    renderRefPanel(); updateSvg();
+  });
+  var visible = $("#ref-visible");
+  if (visible) visible.addEventListener("change", function () {
+    var next = clone(E.data);
+    next.ref.visible = visible.checked;
+    commitData(next);
+  });
+  bindSlider("Transparência da referência", "", function (v) {
+    var next = clone(E.data);
+    if (!next.ref) return;
+    next.ref.opacity = v / 100;
+    setDataWithHistory(next, "refOpacity");
+  });
+  bindSlider("Tamanho da referência", "", function (v) {
+    var next = clone(E.data);
+    if (!next.ref) return;
+    var targetW = (v / 100) * W;
+    var ratio = targetW / next.ref.w;
+    next.ref.w = Math.round(targetW);
+    next.ref.h = Math.round(next.ref.h * ratio);
+    setDataWithHistory(next, "refSize");
+  });
+}
+
+function uploadReference(file) {
+  var url = URL.createObjectURL(file);
+  var img = new Image();
+  img.onload = function () {
+    var maxSide = 1600;
+    var scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    var canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round((img.naturalWidth || 3) * scale));
+    canvas.height = Math.max(1, Math.round((img.naturalHeight || 4) * scale));
+    var ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    URL.revokeObjectURL(url);
+    var dataUrl;
+    try { dataUrl = canvas.toDataURL("image/jpeg", 0.85); }
+    catch (e) { dataUrl = null; }
+    if (!dataUrl) {
+      E.notice = "Não foi possível usar essa imagem. Use JPG, PNG ou WebP.";
+      updateEditorChrome();
+      return;
+    }
+    E.card.referenceDataUrl = dataUrl;
+    var mapH = H - HEADER_H;
+    var fit = Math.min(W / canvas.width, mapH / canvas.height);
+    var w = Math.round(canvas.width * fit), h = Math.round(canvas.height * fit);
+    var next = clone(E.data);
+    next.ref = {
+      x: Math.round((W - w) / 2), y: HEADER_H + Math.round((mapH - h) / 2),
+      w: w, h: h, opacity: 0.55, visible: true
+    };
+    commitData(next);
+    flushEditorSave();
+    if (storageError) E.notice = storageError;
+    else E.notice = "Referência colocada por baixo. Arraste para alinhar e desenhe por cima.";
+    E.tool = "reference";
+    renderTools(); renderRefPanel(); updateEditorChrome(); updateSvg();
+  };
+  img.onerror = function () {
+    URL.revokeObjectURL(url);
+    E.notice = "Não foi possível enviar a imagem. Use JPG, PNG ou WebP.";
+    updateEditorChrome();
+  };
+  img.src = url;
+}
+
+function swatchesHtml(kind, colors, current) {
+  return colors.map(function (color) {
+    return '<button type="button" class="swatch" data-swatch="' + kind + '" data-color="' + color +
+      '" aria-label="' + (kind === "bg" ? "Fundo " : "Área ") + color + '" aria-pressed="' + (current === color) +
+      '" style="background:' + color + (current === color ? ";outline:3px solid var(--accent)" : "") + '"></button>';
+  }).join("");
+}
+
+function renderSettingsPanel() {
+  if (!E) return;
+  var html = '<details class="panel" style="margin-top:0.75rem">' +
+    "<summary>Cartão: localidade, número e cores</summary>" +
+    '<div class="grid-2" style="margin-top:0.75rem;gap:1rem">' +
+    '<label class="field">Localidade<input id="set-locality" aria-label="Localidade do cartão" value="' + esc(E.data.locality) + '" /></label>' +
+    '<label class="field">Terr. N.º<input id="set-number" aria-label="Número do território" value="' + esc(E.data.number) + '" /></label>' +
+    '<div><p class="small" style="margin:0">Cor de fundo do cartão</p><div class="row" style="margin-top:0.5rem">' +
+    swatchesHtml("bg", ["#cfe8c9", "#ffffff", "#fdf6d8", "#dbeafe", "#fde8e8", "#e8e4f5"], E.data.bg) +
+    '<input type="color" class="color-input" id="set-bg-color" aria-label="Escolher outra cor de fundo" value="' + esc(E.data.bg) + '" /></div></div>' +
+    '<div><p class="small" style="margin:0">Cor da área do território</p><div class="row" style="margin-top:0.5rem">' +
+    swatchesHtml("area", ["#f7b267", "#f59e0b", "#fca5a5", "#93c5fd", "#86efac", "#fde68a"], E.data.areaColor) +
+    '<input type="color" class="color-input" id="set-area-color" aria-label="Escolher outra cor da área" value="' + esc(E.data.areaColor) + '" /></div></div>' +
+    '<label class="check-row"><input type="checkbox" id="set-show-refs" aria-label="Mostrar pontos de referência"' +
+    (E.data.showRefs ? " checked" : "") + " /> Mostrar pontos de referência</label>" +
+    '<label class="check-row"><input type="checkbox" id="set-show-roadbox" aria-label="Mostrar caixinha de vias de referência"' +
+    (E.data.showRoadBox ? " checked" : "") + " /> Caixinha “Vias de Referência”</label>" +
+    (E.fieldError ? '<p role="alert" class="small warn-text" style="margin:0">' + esc(E.fieldError) + "</p>" : "") +
+    (E.data.showRoadBox
+      ? '<label class="field">Linhas da caixinha (uma por linha; arraste a caixinha no cartão para posicionar)' +
+        '<textarea id="set-roadbox" aria-label="Linhas das vias de referência" rows="3" placeholder="Continuação da Santa Rosa\nLIM-451 — Estrada Mun. Walter Feres">' +
+        esc(E.data.roadBox) + "</textarea></label>"
+      : "") +
+    "</div></details>";
+  var wasOpen = $("#settings-box details") && $("#settings-box details").open;
+  $("#settings-box").innerHTML = html;
+  if (wasOpen) $("#settings-box details").open = true;
+
+  $("#set-locality").addEventListener("input", function (e) {
+    var next = clone(E.data); next.locality = e.target.value;
+    setDataWithHistory(next, "locality"); updateEditorChrome();
+  });
+  $("#set-number").addEventListener("input", function (e) {
+    var next = clone(E.data); next.number = e.target.value;
+    setDataWithHistory(next, "number"); updateEditorChrome();
+  });
+  $all("[data-swatch]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var next = clone(E.data);
+      if (btn.getAttribute("data-swatch") === "bg") next.bg = btn.getAttribute("data-color");
+      else next.areaColor = btn.getAttribute("data-color");
+      commitData(next);
+      renderSettingsPanel();
+    });
+  });
+  $("#set-bg-color").addEventListener("input", function (e) {
+    var next = clone(E.data); next.bg = e.target.value;
+    setDataWithHistory(next, "bg");
+  });
+  $("#set-area-color").addEventListener("input", function (e) {
+    var next = clone(E.data); next.areaColor = e.target.value;
+    setDataWithHistory(next, "areaColor");
+  });
+  $("#set-show-refs").addEventListener("change", function (e) {
+    var next = clone(E.data); next.showRefs = e.target.checked;
+    commitData(next);
+  });
+  $("#set-show-roadbox").addEventListener("change", function (e) {
+    var next = clone(E.data); next.showRoadBox = e.target.checked;
+    commitData(next);
+    renderSettingsPanel();
+  });
+  var roadBox = $("#set-roadbox");
+  if (roadBox) roadBox.addEventListener("input", function (e) {
+    var next = clone(E.data); next.roadBox = e.target.value;
+    setDataWithHistory(next, "roadBox");
+  });
+}
+
+function exportCardPng() {
+  var svg = $("#svg-box svg");
+  if (!svg) return;
+  svgToImage(svg, 2900, 1800).then(function (img) {
+    var canvas = document.createElement("canvas");
+    canvas.width = 2900; canvas.height = 1800;
+    var ctx = canvas.getContext("2d");
+    ctx.drawImage(img, 0, 0, 2900, 1800);
+    return canvasToPng(canvas);
+  }).then(function (blob) {
+    if (!blob) throw new Error("blob");
+    downloadBlob(blob, "cartao-" + fileSlug(E.data.locality) + "-" + fileSlug(E.data.number) + ".png");
+    E.notice = "Imagem do cartão baixada (sem a referência por baixo).";
+    updateEditorChrome();
+  }).catch(function () {
+    E.notice = "Não foi possível gerar a imagem do cartão.";
+    updateEditorChrome();
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Toque/arrasto no cartão: pontinhos (48px), trechos, lupa           */
+/* ------------------------------------------------------------------ */
+function svgPointFromEvent(event) {
+  var svg = $("#svg-box svg");
+  if (!svg) return { x: 0, y: 0 };
+  var rect = svg.getBoundingClientRect();
+  return {
+    x: clamp(((event.clientX - rect.left) / rect.width) * W, 0, W),
+    y: clamp(((event.clientY - rect.top) / rect.height) * H, 0, H)
+  };
+}
+
+function dragFocal(drag, next, pt) {
+  if (drag.mode === "reference" || drag.mode === "roadbox") return pt;
+  var el = null;
+  next.elements.forEach(function (item) { if (item.id === drag.id) el = item; });
+  if (!el) return pt;
+  if (drag.mode === "vertex" && (el.kind === "area" || el.kind === "road")) {
+    return el.points[drag.vertex] || pt;
+  }
+  if (drag.mode === "segment" && (el.kind === "area" || el.kind === "road")) {
+    var i = drag.segment || 0;
+    var a = el.points[i], b = el.points[(i + 1) % el.points.length];
+    if (a && b) return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    return pt;
+  }
+  if (el.kind === "ref") {
+    if (drag.mode === "refSegment") {
+      var leader = refLeaderPoints(el);
+      var j = drag.segment || 0;
+      if (leader[j] && leader[j + 1]) {
+        return { x: (leader[j].x + leader[j + 1].x) / 2, y: (leader[j].y + leader[j + 1].y) / 2 };
+      }
+      return pt;
+    }
+    if (drag.mode === "refPoint") return { x: el.x, y: el.y };
+    if (drag.mode === "refBend" && typeof el.bendX === "number") return { x: el.bendX, y: el.bendY };
+    if (drag.mode === "refLabel") return { x: el.lx, y: el.ly - 12 };
+  }
+  if (el.kind === "label") return { x: el.x, y: el.y - 12 };
+  if (el.kind === "shape") {
+    if (drag.mode === "shapeResize") return shapeCorners(el)[drag.vertex] || pt;
+    if (drag.mode === "shapeRotate") return shapeRotateHandle(el);
+  }
+  return pt;
+}
+
+function onBackgroundDown(pt) {
+  if (E.tool === "area" || E.tool === "road") {
+    if (E.tool === "area" && E.draft.length >= 3) {
+      var first = E.draft[0];
+      if (first && Math.hypot(pt.x - first.x, pt.y - first.y) < 34) { finishDraft(); return; }
+    }
+    E.draft = E.draft.concat([pt]);
+    renderTools(); updateSvg();
+    return;
+  }
+  var el = null;
+  if (E.tool === "ref") {
+    el = {
+      id: uid(), kind: "ref", x: pt.x, y: pt.y,
+      lx: clamp(pt.x + 150, 30, W - 260), ly: clamp(pt.y - 50, HEADER_H + 40, H - 30),
+      name: "Novo ponto", align: "start", size: 29
+    };
+  } else if (E.tool === "shape") {
+    var size = SHAPE_SIZES[E.pendingShape];
+    el = {
+      id: uid(), kind: "shape", shape: E.pendingShape,
+      cx: clamp(pt.x, 40, W - 40), cy: clamp(pt.y, HEADER_H + 50, H - 40),
+      w: size.w, h: size.h, rotation: 0
+    };
+  } else if (E.tool === "label") {
+    el = { id: uid(), kind: "label", x: pt.x, y: pt.y, text: "Nome da via", rotation: 0, size: 29, bold: true };
+  }
+  if (el) {
+    var next = clone(E.data);
+    if (el.kind === "ref") next.showRefs = true;
+    next.elements.push(el);
+    commitData(next);
+    E.selectedId = el.id;
+    E.tool = "select";
+    renderTools(); renderSelectedPanel(); updateEditorChrome(); updateSvg();
+    return;
+  }
+  if (E.tool === "select") {
+    E.selectedId = null;
+    renderSelectedPanel(); updateSvg();
+  }
+}
+
+function startDrag(mode, id, pt, extra) {
+  E.drag = { mode: mode, id: id, start: pt, orig: clone(E.data) };
+  if (extra) Object.keys(extra).forEach(function (k) { E.drag[k] = extra[k]; });
+}
+
+function onElementDown(id, part, pt, segment) {
+  if (["area", "road", "ref", "label", "shape"].indexOf(E.tool) >= 0) { onBackgroundDown(pt); return; }
+  if (id === "__reference") {
+    if (E.tool !== "reference" && E.tool !== "select") return;
+    startDrag("reference", id, pt);
+    return;
+  }
+  if (id === "__roadbox") {
+    E.selectedId = null;
+    renderSelectedPanel();
+    startDrag("roadbox", id, pt);
+    return;
+  }
+  E.selectedId = id;
+  renderSelectedPanel();
+  var mode = part === "refPoint" ? "refPoint"
+    : part === "refLabel" ? "refLabel"
+    : part === "refBend" ? "refBend"
+    : part === "refSegment" ? (E.dragScope === "whole" ? "refWhole" : "refSegment")
+    : part === "segment" ? (E.dragScope === "whole" ? "element" : "segment")
+    : "element";
+  startDrag(mode, id, pt, { segment: segment });
+  updateSvg();
+}
+
+function onVertexDown(id, index, pt) {
+  if (E.tool !== "select") { onBackgroundDown(pt); return; }
+  var el = null;
+  E.data.elements.forEach(function (item) { if (item.id === id) el = item; });
+  startDrag(el && el.kind === "shape" ? (index === 4 ? "shapeRotate" : "shapeResize") : "vertex",
+    id, pt, { vertex: index });
+}
+
+function onDragMove(pt) {
+  var drag = E.drag;
+  if (!drag) return;
+  var dx = pt.x - drag.start.x, dy = pt.y - drag.start.y;
+  var orig = drag.orig;
+  var next;
+  if (drag.mode === "reference" && orig.ref) {
+    next = clone(orig);
+    next.ref.x = orig.ref.x + dx; next.ref.y = orig.ref.y + dy;
+    E.data = next; updateSvg();
+    if (Math.hypot(dx, dy) > 10) { E.loupe = dragFocal(drag, next, pt); updateLoupe(); }
+    return;
+  }
+  if (drag.mode === "roadbox") {
+    next = clone(orig);
+    next.roadBoxX = orig.roadBoxX + dx; next.roadBoxY = orig.roadBoxY + dy;
+    E.data = next; updateSvg();
+    if (Math.hypot(dx, dy) > 10) { E.loupe = dragFocal(drag, next, pt); updateLoupe(); }
+    return;
+  }
+  next = clone(orig);
+  next.elements = orig.elements.map(function (el) {
+    if (el.id !== drag.id) return clone(el);
+    var out = clone(el);
+    if (drag.mode === "vertex" && (el.kind === "area" || el.kind === "road")) {
+      out.points = el.points.map(function (p, i) {
+        return i === drag.vertex ? { x: p.x + dx, y: p.y + dy } : { x: p.x, y: p.y };
+      });
+      return out;
+    }
+    if (drag.mode === "segment" && (el.kind === "area" || el.kind === "road")) {
+      var i = drag.segment || 0, j = (i + 1) % el.points.length;
+      out.points = el.points.map(function (p, index) {
+        return index === i || index === j ? { x: p.x + dx, y: p.y + dy } : { x: p.x, y: p.y };
+      });
+      return out;
+    }
+    if (el.kind === "area" || el.kind === "road") {
+      out.points = el.points.map(function (p) { return { x: p.x + dx, y: p.y + dy }; });
+      return out;
+    }
+    if (el.kind === "ref") {
+      if (drag.mode === "refSegment") {
+        if (typeof el.bendX === "number" && typeof el.bendY === "number") {
+          if (drag.segment === 0) {
+            out.lx = el.lx + dx; out.ly = el.ly + dy; out.bendX = el.bendX + dx; out.bendY = el.bendY + dy;
+          } else {
+            out.x = el.x + dx; out.y = el.y + dy; out.bendX = el.bendX + dx; out.bendY = el.bendY + dy;
+          }
+        } else {
+          out.x = el.x + dx; out.y = el.y + dy; out.lx = el.lx + dx; out.ly = el.ly + dy;
+        }
+        return out;
+      }
+      if (drag.mode === "refWhole") {
+        out.x = el.x + dx; out.y = el.y + dy; out.lx = el.lx + dx; out.ly = el.ly + dy;
+        if (typeof el.bendX === "number") out.bendX = el.bendX + dx;
+        if (typeof el.bendY === "number") out.bendY = el.bendY + dy;
+        return out;
+      }
+      if (drag.mode === "refPoint") { out.x = el.x + dx; out.y = el.y + dy; return out; }
+      if (drag.mode === "refBend" && typeof el.bendX === "number") {
+        out.bendX = el.bendX + dx; out.bendY = el.bendY + dy; return out;
+      }
+      if (drag.mode === "refLabel") {
+        out.lx = el.lx + dx; out.ly = el.ly + dy;
+        if (typeof el.bendY === "number") out.bendY = el.bendY + dy;
+        return out;
+      }
+      return out;
+    }
+    if (el.kind === "label") { out.x = el.x + dx; out.y = el.y + dy; return out; }
+    if (el.kind === "shape") {
+      if (drag.mode === "shapeRotate") {
+        var startAngle = Math.atan2(drag.start.y - el.cy, drag.start.x - el.cx);
+        var nowAngle = Math.atan2(pt.y - el.cy, pt.x - el.cx);
+        var rotation = el.rotation + ((nowAngle - startAngle) * 180) / Math.PI;
+        rotation = ((rotation + 540) % 360) - 180;
+        var snapped = Math.round(rotation / 15) * 15;
+        if (Math.abs(rotation - snapped) <= 4) rotation = snapped === -180 ? 180 : snapped;
+        out.rotation = Math.round(rotation * 10) / 10;
+        return out;
+      }
+      if (drag.mode === "shapeResize") {
+        var signs = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+        var sign = signs[drag.vertex == null ? 2 : drag.vertex] || [1, 1];
+        var sx = sign[0], sy = sign[1];
+        var rad = (el.rotation * Math.PI) / 180, cos = Math.cos(rad), sin = Math.sin(rad);
+        var localDx = dx * cos + dy * sin;
+        var localDy = -dx * sin + dy * cos;
+        var newW = Math.max(28, el.w + sx * localDx);
+        var newH = Math.max(28, el.h + sy * localDy);
+        if (el.shape === "square" || el.shape === "circle") {
+          var size = Math.max(28, el.w + (sx * localDx + sy * localDy) / 2);
+          newW = size; newH = size;
+        }
+        var shiftX = (sx * (newW - el.w)) / 2;
+        var shiftY = (sy * (newH - el.h)) / 2;
+        out.w = Math.round(newW); out.h = Math.round(newH);
+        out.cx = el.cx + shiftX * cos - shiftY * sin;
+        out.cy = el.cy + shiftX * sin + shiftY * cos;
+        return out;
+      }
+      out.cx = el.cx + dx; out.cy = el.cy + dy;
+      return out;
+    }
+    return out;
+  });
+  E.data = next;
+  updateSvg();
+  if (Math.hypot(dx, dy) > 10) { E.loupe = dragFocal(drag, next, pt); updateLoupe(); }
+}
+
+function onDragEnd() {
+  var drag = E.drag;
+  E.drag = null;
+  E.loupe = null;
+  updateLoupe();
+  if (drag && JSON.stringify(drag.orig) !== JSON.stringify(E.data)) {
+    pushHistory(JSON.stringify(drag.orig));
+    scheduleEditorSave();
+    renderSelectedPanel();
+  }
+}
+
+/* Captura ampliada: pontinho mais próximo (48px) e trecho mais próximo. */
+function handleCaptureDown(event) {
+  if (!E || E.panMode || E.tool !== "select") return false;
+  var svg = $("#svg-box svg");
+  if (!svg) return false;
+  var rect = svg.getBoundingClientRect();
+  if (rect.width <= 0) return false;
+  var pt = svgPointFromEvent(event);
+  var threshold = (HANDLE_TOUCH_RADIUS_PX * W) / rect.width;
+  var candidates = [];
+  function add(x, y, run) {
+    var dist = Math.hypot(pt.x - x, pt.y - y);
+    if (dist <= threshold) candidates.push({ dist: dist, run: run });
+  }
+  var selected = editorSelected();
+  if (selected && (selected.kind === "area" || selected.kind === "road")) {
+    selected.points.forEach(function (vertexPt, index) {
+      add(vertexPt.x, vertexPt.y, function () { onVertexDown(selected.id, index, pt); });
+    });
+  }
+  if (selected && selected.kind === "shape") {
+    shapeCorners(selected).forEach(function (corner, index) {
+      add(corner.x, corner.y, function () { onVertexDown(selected.id, index, pt); });
+    });
+    var rotatePt = shapeRotateHandle(selected);
+    add(rotatePt.x, rotatePt.y, function () { onVertexDown(selected.id, 4, pt); });
+  }
+  if (E.data.showRefs) {
+    E.data.elements.forEach(function (el) {
+      if (el.kind !== "ref") return;
+      if (typeof el.bendX === "number" && typeof el.bendY === "number") {
+        add(el.bendX, el.bendY, function () { onElementDown(el.id, "refBend", pt); });
+      }
+      add(el.x, el.y, function () { onElementDown(el.id, "refPoint", pt); });
+    });
+  }
+  if (candidates.length > 0) {
+    candidates.sort(function (a, b) { return a.dist - b.dist; });
+    candidates[0].run();
+    return true;
+  }
+  if (pt.y < HEADER_H) return false;
+  var target = event.target;
+  if (target.closest && (target.closest("text") || target.closest("[data-roadbox]"))) return false;
+  var bodyThreshold = (BODY_TOUCH_RADIUS_PX * W) / rect.width;
+  var bodyCandidates = [];
+  function addSegments(points, closed, run) {
+    var count = closed ? points.length : points.length - 1;
+    for (var i = 0; i < count; i += 1) {
+      var a = points[i], b = points[(i + 1) % points.length];
+      if (!a || !b) continue;
+      var dist = distToSegment(pt, a, b);
+      if (dist <= bodyThreshold) {
+        (function (segment) {
+          bodyCandidates.push({ dist: dist, run: function () { run(segment); } });
+        })(i);
+      }
+    }
+  }
+  E.data.elements.forEach(function (el) {
+    if (el.kind === "road") {
+      addSegments(el.points, false, function (segment) { onElementDown(el.id, "segment", pt, segment); });
+    } else if (el.kind === "area") {
+      addSegments(el.points, true, function (segment) { onElementDown(el.id, "segment", pt, segment); });
+    } else if (el.kind === "shape") {
+      addSegments(shapeOutline(el), true, function () { onElementDown(el.id, "element", pt); });
+    } else if (el.kind === "ref" && E.data.showRefs) {
+      var hasBend = typeof el.bendX === "number" && typeof el.bendY === "number";
+      var dist = Math.hypot(el.lx - el.x, el.ly - el.y);
+      if (!hasBend && dist <= 72) return;
+      addSegments(refLeaderPoints(el), false, function (segment) { onElementDown(el.id, "refSegment", pt, segment); });
+    }
+  });
+  if (bodyCandidates.length === 0) return false;
+  bodyCandidates.sort(function (a, b) { return a.dist - b.dist; });
+  bodyCandidates[0].run();
+  return true;
+}
+
+function bindSvgPointer() {
+  var box = $("#svg-box");
+  box.addEventListener("pointerdown", function (event) {
+    if (!E || E.panMode) return;
+    if (E.pointers.size >= 2) return; /* pinça em curso */
+    event.preventDefault();
+    if (handleCaptureDown(event)) return;
+    var pt = svgPointFromEvent(event);
+    var target = event.target.closest ? event.target.closest("[data-part]") : null;
+    if (target) onElementDown(target.getAttribute("data-id"), target.getAttribute("data-part"), pt);
+    else onBackgroundDown(pt);
+  });
+  window.addEventListener("pointermove", function (event) {
+    if (!E || !E.drag) return;
+    if (E.pinch) return;
+    event.preventDefault();
+    onDragMove(svgPointFromEvent(event));
+  }, { passive: false });
+  window.addEventListener("pointerup", function () { if (E && E.drag) onDragEnd(); });
+  window.addEventListener("pointercancel", function () { if (E && E.drag) onDragEnd(); });
+}
+
+/* Zoom 100–400%, pinça com dois dedos e Mover vista. */
+function applyScrollForZoom(nextZoom, fx, fy, mx, my) {
+  var container = $("#zoom-box");
+  if (!container) return;
+  container.scrollLeft = fx * container.clientWidth * nextZoom - mx;
+  container.scrollTop = fy * container.clientWidth * nextZoom * (H / W) - my;
+  E.scrollPos = { left: container.scrollLeft, top: container.scrollTop };
+}
+function setZoom(next, pending) {
+  E.zoom = next;
+  $("#zoom-inner").style.width = next * 100 + "%";
+  updateEditorChrome();
+  if (pending) {
+    requestAnimationFrame(function () {
+      if (E) { applyScrollForZoom(E.zoom, pending.fx, pending.fy, pending.mx, pending.my); updateLoupe(); }
+    });
+  }
+}
+function zoomTo(nextRaw) {
+  var next = clamp(nextRaw, 1, 4);
+  var container = $("#zoom-box");
+  if (!container || next === E.zoom) return;
+  var mx = container.clientWidth / 2, my = container.clientHeight / 2;
+  setZoom(next, {
+    fx: (container.scrollLeft + mx) / (container.clientWidth * E.zoom),
+    fy: (container.scrollTop + my) / (container.clientWidth * E.zoom * (H / W)),
+    mx: mx, my: my
+  });
+}
+function resetZoom() {
+  E.panMode = false;
+  if (E.zoom === 1) {
+    var container = $("#zoom-box");
+    if (container) { container.scrollLeft = 0; container.scrollTop = 0; E.scrollPos = { left: 0, top: 0 }; }
+    updateEditorChrome(); updateSvg();
+  } else {
+    setZoom(1, { fx: 0, fy: 0, mx: 0, my: 0 });
+    updateSvg();
+  }
+}
+function bindZoomGestures() {
+  var container = $("#zoom-box");
+  container.addEventListener("scroll", function () {
+    if (!E) return;
+    E.scrollPos = { left: container.scrollLeft, top: container.scrollTop };
+    updateLoupe();
+  });
+  container.addEventListener("pointerdown", function (event) {
+    if (!E) return;
+    E.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (E.pointers.size === 2) {
+      if (E.drag) {
+        E.data = E.drag.orig;
+        E.drag = null; E.loupe = null;
+        updateSvg();
+      }
+      E.pan = null;
+      var pts = Array.from(E.pointers.values());
+      var rect = container.getBoundingClientRect();
+      var mx = (pts[0].x + pts[1].x) / 2 - rect.left;
+      var my = (pts[0].y + pts[1].y) / 2 - rect.top;
+      E.pinch = {
+        dist: Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)),
+        zoom: E.zoom,
+        fx: (container.scrollLeft + mx) / (container.clientWidth * E.zoom),
+        fy: (container.scrollTop + my) / (container.clientWidth * E.zoom * (H / W))
+      };
+      event.stopPropagation();
+      return;
+    }
+    if (E.panMode && E.pointers.size === 1) {
+      E.pan = { x: event.clientX, y: event.clientY, left: container.scrollLeft, top: container.scrollTop };
+      event.stopPropagation();
+    }
+  }, true);
+  container.addEventListener("pointermove", function (event) {
+    if (!E || !E.pointers.has(event.pointerId)) return;
+    E.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (E.pinch && E.pointers.size >= 2) {
+      var pts = Array.from(E.pointers.values());
+      event.stopPropagation();
+      event.preventDefault();
+      var rect = container.getBoundingClientRect();
+      var mx = (pts[0].x + pts[1].x) / 2 - rect.left;
+      var my = (pts[0].y + pts[1].y) / 2 - rect.top;
+      var dist = Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y));
+      var next = clamp((E.pinch.zoom * dist) / E.pinch.dist, 1, 4);
+      if (next === E.zoom) applyScrollForZoom(E.zoom, E.pinch.fx, E.pinch.fy, mx, my);
+      else setZoom(next, { fx: E.pinch.fx, fy: E.pinch.fy, mx: mx, my: my });
+      return;
+    }
+    if (E.pan && E.panMode) {
+      event.stopPropagation();
+      container.scrollLeft = E.pan.left - (event.clientX - E.pan.x);
+      container.scrollTop = E.pan.top - (event.clientY - E.pan.y);
+      E.scrollPos = { left: container.scrollLeft, top: container.scrollTop };
+    }
+  }, true);
+  function onUp(event) {
+    if (!E) return;
+    var wasPinching = E.pinch !== null;
+    E.pointers.delete(event.pointerId);
+    if (E.pointers.size < 2) E.pinch = null;
+    if (E.pointers.size === 0) E.pan = null;
+    if (wasPinching) event.stopPropagation();
+  }
+  container.addEventListener("pointerup", onUp, true);
+  container.addEventListener("pointercancel", onUp, true);
+}
+
+/* ------------------------------------------------------------------ */
+/* Folha A4: 1 ou 3 cartões, tamanho físico exato (300 dpi)           */
+/* ------------------------------------------------------------------ */
+var A4_W = 2480, A4_H = 3508;
+var CARD_PX_W = Math.round((14.5 / 21) * A4_W);
+var CARD_PX_H = Math.round((9 / 29.7) * A4_H);
+function topsCm(count) { return count === 1 ? [(29.7 - 9) / 2] : [0.6, 10.35, 20.1]; }
+
+function renderPrint(initialIds, onBack) {
+  E = null;
+  var state = { count: 3, slots: initialIds.slice(), guides: true, busy: false };
+  var cards = sortedCards();
+
+  function slotCards() {
+    return state.slots.slice(0, state.count).map(function (id) {
+      return findCard(id) || cards[0];
+    }).filter(Boolean);
+  }
+  function draw() {
+    var slots = slotCards();
+    var tops = topsCm(state.count);
+    $("#app").innerHTML =
+      '<main class="wrap wrap-narrow">' +
+      '<div class="row" style="padding-top:1rem">' +
+      '<button type="button" class="btn btn-outline" id="print-back">← Voltar</button>' +
+      '<h1 class="serif" style="flex:1;font-size:1.15rem;margin:0">Folha A4 — impressão a 100%</h1></div>' +
+      noticeHtml() +
+      '<div class="row" style="margin-top:1rem" role="group" aria-label="Cartões por folha">' +
+      '<button type="button" class="chip" id="count-1" aria-pressed="' + (state.count === 1) + '">1 cartão centralizado</button>' +
+      '<button type="button" class="chip" id="count-3" aria-pressed="' + (state.count === 3) + '">3 cartões por folha</button>' +
+      '<label class="check-row" style="margin-left:auto"><input type="checkbox" id="guides" aria-label="Mostrar guias de corte"' +
+      (state.guides ? " checked" : "") + " /> Guias de corte</label></div>" +
+      '<div class="grid-3" style="margin-top:0.75rem">' +
+      slots.map(function (card, i) {
+        var label = state.count === 1 ? "Cartão da folha" : "Cartão " + (i + 1) + " da folha";
+        return '<label class="field">' + label + '<select data-slot="' + i + '" aria-label="' + label + '">' +
+          cards.map(function (c) {
+            return '<option value="' + esc(c.id) + '"' + (c.id === card.id ? " selected" : "") + ">" +
+              esc(c.locality) + " · Terr. " + esc(c.number) + "</option>";
+          }).join("") + "</select></label>";
+      }).join("") + "</div>" +
+      '<p class="tiny dim">Pode repetir o mesmo cartão nas três posições ou escolher três cartões diferentes.</p>' +
+      '<div class="a4-preview" aria-label="Prévia da folha A4">' +
+      slots.map(function (card, i) {
+        return '<div class="a4-card" data-slot-svg="' + i + '" style="top:' + ((tops[i] / 29.7) * 100) + "%" +
+          (state.guides ? ";outline:1.5px dashed rgba(0,0,0,0.45)" : "") + '">' +
+          cardSvg(normalizeData(card.data, card.locality, card.number), {}) + "</div>";
+      }).join("") + "</div>" +
+      '<div class="row" style="margin-top:1.25rem">' +
+      '<button type="button" class="btn btn-primary" id="download-sheet" style="padding:0.8rem 1.25rem"' +
+      (state.busy || slots.length === 0 ? " disabled" : "") + ">" +
+      (state.busy ? "Gerando folha…" : "Baixar folha A4 (PNG)") + "</button></div>" +
+      '<p class="small dim">Cada cartão sai com 14,5 × 9 cm exatos. Na hora de imprimir, escolha papel A4 e escala 100% (tamanho real), sem “ajustar à página”.</p>' +
+      "</main>";
+
+    $("#print-back").addEventListener("click", onBack);
+    $("#count-1").addEventListener("click", function () { state.count = 1; draw(); });
+    $("#count-3").addEventListener("click", function () { state.count = 3; draw(); });
+    $("#guides").addEventListener("change", function (e) { state.guides = e.target.checked; draw(); });
+    $all("[data-slot]").forEach(function (select) {
+      select.addEventListener("change", function () {
+        state.slots[Number(select.getAttribute("data-slot"))] = select.value;
+        draw();
+      });
+    });
+    $("#download-sheet").addEventListener("click", downloadSheet);
+  }
+
+  function downloadSheet() {
+    state.busy = true;
+    draw();
+    var canvas = document.createElement("canvas");
+    canvas.width = A4_W; canvas.height = A4_H;
+    var ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, A4_W, A4_H);
+    var tops = topsCm(state.count);
+    var chain = Promise.resolve();
+    slotCards().forEach(function (card, i) {
+      chain = chain.then(function () {
+        var holder = $('[data-slot-svg="' + i + '"] svg');
+        if (!holder || tops[i] === undefined) return null;
+        return svgToImage(holder, CARD_PX_W, CARD_PX_H).then(function (img) {
+          var x = Math.round((A4_W - CARD_PX_W) / 2);
+          var y = Math.round((tops[i] / 29.7) * A4_H);
+          ctx.drawImage(img, x, y, CARD_PX_W, CARD_PX_H);
+          if (state.guides) {
+            ctx.save();
+            ctx.strokeStyle = "rgba(0,0,0,0.45)";
+            ctx.lineWidth = 2;
+            ctx.setLineDash([14, 10]);
+            ctx.strokeRect(x, y, CARD_PX_W, CARD_PX_H);
+            ctx.restore();
+          }
+        });
+      });
+    });
+    chain.then(function () { return canvasToPng(canvas); }).then(function (blob) {
+      if (!blob) throw new Error("blob");
+      downloadBlob(blob, state.count === 1 ? "folha-a4-1-cartao.png" : "folha-a4-3-cartoes.png");
+      setNotice("Folha A4 baixada. Imprima em A4 a 100% (tamanho real), sem ajustar à página.");
+    }).catch(function () {
+      setNotice("Não foi possível gerar a folha A4.");
+    }).then(function () {
+      state.busy = false;
+      draw();
+    });
+  }
+
+  draw();
+  window.scrollTo(0, 0);
+}
+
+/* Início */
+loadLibrary();
+renderLibrary();
+</script>
+  </body>
+</html>
