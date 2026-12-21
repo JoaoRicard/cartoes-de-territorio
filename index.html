@@ -1807,12 +1807,18 @@ function inpaintPixels(px, w, h, remove, sourceOk, sourceCost) {
   var j;
   for (j = 0; j < n; j += 1) if (remove[j]) removedList.push(j);
   if (removedList.length === 0) return;
-  /* Dijkstra multi-fonte com baldes: cor de estrutura (via/rio) custa 1
-     por passo e reconecta sob a escrita; fundo/quarteirão custa 3. */
+  /* Dijkstra multi-fonte com baldes: cor de estrutura (via/rio) custa
+     barato só nos primeiros passos e reconecta sob a escrita; fundo/
+     quarteirão custa 4. Se a estrutura continuasse barata longe da
+     fonte, ela inundaria a área removida de um pin sobre a via e
+     viraria um borrão mais largo que a faixa — por isso o passo da
+     estrutura encarece depois de ~13 passos e o resto do disco do
+     pin é preenchido com o fundo, mantendo a largura da via. */
   var dist = new Int32Array(n).fill(1073741824);
   var hops = new Int32Array(n);
-  var hopCap1 = Math.round(55 * clamp(w / 900, 0.5, 1.15));
-  var hopCap2 = Math.round(30 * clamp(w / 900, 0.5, 1.15));
+  var inpaintScale = clamp(w / 900, 0.5, 1.15);
+  var hopCap = Math.round(72 * inpaintScale);
+  var cheapHops = Math.round(13 * inpaintScale);
   var buckets = [];
   var maxBucket = -1;
   function bucketPush(d, idx) {
@@ -1841,9 +1847,11 @@ function inpaintPixels(px, w, h, remove, sourceOk, sourceCost) {
       if (!bucket || bucket.length === 0) { d += 1; continue; }
       var cur = bucket.pop();
       if (dist[cur] !== d) continue;
-      var step = sourceCost ? sourceCost[sourceIdx[cur]] : 1;
-      if (step === 1 && hops[cur] >= hopCap1) continue;
-      if (step === 2 && hops[cur] >= hopCap2) continue;
+      var baseStep = sourceCost ? sourceCost[sourceIdx[cur]] : 1;
+      if (baseStep <= 2 && hops[cur] >= hopCap) continue;
+      if (baseStep >= 10 && hops[cur] >= 2) continue; /* faixa reconstruída não alarga */
+      var step = baseStep;
+      if (baseStep <= 2 && hops[cur] > cheapHops) step = 5;
       var cx = cur % w, cy = (cur / w) | 0;
       var nd = d + step;
       if (cx > 0) relax(cur - 1, cur, nd);
@@ -1948,10 +1956,15 @@ function reconnectCoveredBands(px, w, h, remove, protect, sourceOk,
       var ddr = c.r - dom.r, ddg = c.g - dom.g, ddb = c.b - dom.b;
       domDist = Math.sqrt(ddr * ddr + ddg * ddg + ddb * ddb);
     }
+    /* Em print menor ou redimensionado, a mesma via se fragmenta em
+       vários componentes da mesma cor; cada fragmento alongado pode
+       ser a ponta que falta, por isso o comprimento mínimo é curto.
+       Só reconstrói quem atravessar escrita removida até a borda ou
+       até a via reaparecer — fragmento solto não inventa desenho. */
     if (c.structure && c.binStruct && !c.removed &&
-        maxDim >= 140 * s && thickness >= 4.2 * s && thickness <= 30 * s &&
+        maxDim >= 28 * s && thickness >= 3.4 * s && thickness <= 30 * s &&
         (fill <= 0.6 || maxDim / Math.min(cw, ch) >= 6) &&
-        domDist >= 28 && !(c.mn >= 238 && c.sat <= 0.08)) {
+        domDist >= 24 && !(c.mn >= 238 && c.sat <= 0.08)) {
       isCand[i] = 1;
       candCount += 1;
     }
@@ -1970,14 +1983,43 @@ function reconnectCoveredBands(px, w, h, remove, protect, sourceOk,
     return dr * dr + dg * dg + db * db;
   }
   function isBandPixel(idx, band) {
+    /* Trecho já reconstruído nesta passada também é faixa: os outros
+       fragmentos da mesma via seguem o mesmo caminho em vez de
+       pintar uma banda deslocada ao lado. */
+    if (painted && painted[idx]) {
+      var pr = px[idx * 4] - band.r, pg = px[idx * 4 + 1] - band.g,
+          pb = px[idx * 4 + 2] - band.b;
+      if (pr * pr + pg * pg + pb * pb <= 225) return true;
+    }
     var oc = comps[compId[idx]];
-    return oc.binStruct && !oc.removed && compDist2(oc, band) <= 900;
+    if (oc.removed) return false;
+    var dBand = compDist2(oc, band);
+    if (dBand <= 225 && oc.binStruct) return true;
+    /* Tons da borda da mesma faixa (rodovia diagonal, por exemplo)
+       ficam mais longe da cor do centro, mas ainda são faixa: vale
+       se a cor estiver mais perto da faixa do que do fundo dominante
+       — assim o fundo nunca conta como faixa. Sem isso a largura
+       medida era só a do miolo e a reconstrução não acontecia. Só
+       para faixa de cor bem distinta do fundo: na via clara, via
+       fina vizinha tem cor parecida e não pode contar como faixa,
+       senão o caminho desvia para a rede de vias finas. */
+    if (!dom || dBand > 6400 || (oc.mn >= 238 && oc.sat <= 0.08)) return false;
+    var br = band.r - dom.r, bg2 = band.g - dom.g, bb2 = band.b - dom.b;
+    if (br * br + bg2 * bg2 + bb2 * bb2 <= 2025) return false;
+    var dr = oc.r - dom.r, dg = oc.g - dom.g, db = oc.b - dom.b;
+    return dBand < dr * dr + dg * dg + db * db;
   }
-  for (var ci = 0; ci < comps.length; ci += 1) {
-    if (!isCand[ci]) continue;
+  /* Maior fragmento primeiro: ele mede largura/tangente melhor e a
+     reconstrução dele vale para os fragmentos menores da mesma via. */
+  var candList = [];
+  for (i = 0; i < comps.length; i += 1) if (isCand[i]) candList.push(i);
+  candList.sort(function (a, b) { return comps[b].area - comps[a].area; });
+  var painted = new Uint8Array(n);
+  for (var candIdx = 0; candIdx < candList.length; candIdx += 1) {
+    var ci = candList[candIdx];
     c = comps[ci];
     var pts = pixels[ci];
-    if (!pts || pts.length < 200) continue;
+    if (!pts || pts.length < Math.max(30, 70 * s * s)) continue;
     var mx = 0, my = 0;
     for (i = 0; i < pts.length; i += 1) { mx += pts[i] % w; my += (pts[i] / w) | 0; }
     mx /= pts.length; my /= pts.length;
@@ -1996,6 +2038,12 @@ function reconnectCoveredBands(px, w, h, remove, protect, sourceOk,
       if (pr < minProj) minProj = pr;
       if (pr > maxProj) maxProj = pr;
     }
+    var projRange = maxProj - minProj;
+    /* Janelas da ponta proporcionais ao fragmento: fragmento curto de
+       via fragmentada também precisa medir tangente e largura. */
+    var nearW = clamp(projRange * 0.22, 6 * s, 16 * s);
+    var innerLo = clamp(projRange * 0.5, 18 * s, 50 * s);
+    var innerHi = clamp(projRange * 0.85, innerLo + 10 * s, 88 * s);
     for (var endSign = -1; endSign <= 1; endSign += 2) {
       var extreme = endSign < 0 ? minProj : maxProj;
       var nearX = 0, nearY = 0, nearCount = 0;
@@ -2003,17 +2051,17 @@ function reconnectCoveredBands(px, w, h, remove, protect, sourceOk,
       for (i = 0; i < pts.length; i += 1) {
         var distIn = (extreme - projs[i]) * endSign;
         var pxX = pts[i] % w, pxY = (pts[i] / w) | 0;
-        if (distIn <= 16 * s) { nearX += pxX; nearY += pxY; nearCount += 1; }
-        else if (distIn >= 50 * s && distIn <= 88 * s) {
+        if (distIn <= nearW) { nearX += pxX; nearY += pxY; nearCount += 1; }
+        else if (distIn >= innerLo && distIn <= innerHi) {
           innerX += pxX; innerY += pxY; innerCount += 1;
         }
       }
-      if (nearCount < 20 || innerCount < 20) continue;
+      if (nearCount < 12 || innerCount < 12) continue;
       nearX /= nearCount; nearY /= nearCount;
       innerX /= innerCount; innerY /= innerCount;
       var tx = nearX - innerX, ty = nearY - innerY;
       var tLen = Math.sqrt(tx * tx + ty * ty);
-      if (tLen < 20 * s) continue;
+      if (tLen < Math.min(20 * s, projRange * 0.3)) continue;
       tx /= tLen; ty /= tLen;
       if (tx * ax * endSign + ty * ay * endSign < 0.5) continue;
       var nx = -ty, ny = tx;
@@ -2059,22 +2107,87 @@ function reconnectCoveredBands(px, w, h, remove, protect, sourceOk,
       if (bandWidth < 5 * s || bandWidth > 38 * s) continue;
       var startX = nearX + nx * centerOff;
       var startY = nearY + ny * centerOff;
-      /* Caminha para fora da ponta: primeiro pode ainda haver faixa
-         em outro tom, depois a área removida da escrita; sucesso é
-         sair do mapa ou a faixa reaparecer por um trecho longo. */
-      var removedSteps = 0, bandRun = 0, otherRun = 0;
+      /* Caminha para fora da ponta seguindo a via, não em linha reta:
+         a faixa pode curvar, estar fragmentada em vários tons e só
+         depois sumir sob o nome escrito sobre ela até a borda (foi o
+         caso da rodovia inferior em print menor: a ponta visível
+         ficava longe do rótulo e o raio reto saía da via). A cada
+         passo, o centro é puxado para onde há faixa da mesma cor ou
+         área removida logo à frente; sem evidência à frente, segue
+         reto. Sucesso é sair do mapa ou a faixa reaparecer por um
+         trecho longo, sempre depois de atravessar escrita removida:
+         ponta que é só troca de tom, ou via que termina sem escrita,
+         não inventa desenho. */
+      var removedSteps = 0, bandRun = 0, otherRun = 0, lastRemoved = -1e9;
       var seenRemoved = false, successEnd = -1;
-      var maxTrace = Math.round(470 * s);
+      var maxTrace = Math.round(1.25 * Math.max(w, h));
+      var stepOff = Math.max(1, bandWidth / 6);
+      var look = Math.max(8, 12 * s);
+      var steerR = Math.round(14 * s);
+      var pathX = [startX], pathY = [startY];
+      var pathNX = [nx], pathNY = [ny];
+      var pathRemoved = [false];
+      var cxp = startX, cyp = startY, dirx = tx, diry = ty;
+      var startAngle = Math.atan2(ty, tx);
       for (var d = 1; d <= maxTrace; d += 1) {
-        var cxp = startX + tx * d, cyp = startY + ty * d;
+        var nnx = -diry, nny = dirx;
+        var bestOff = 0, bestScore = -1e9;
+        for (var off2 = -steerR; off2 <= steerR; off2 += 2) {
+          var score = 0, samples = 0;
+          for (var row = 0; row < 3; row += 1) {
+            var ahead = look * (0.5 + 0.5 * row);
+            var qcx = cxp + dirx * ahead + nnx * off2;
+            var qcy = cyp + diry * ahead + nny * off2;
+            for (var o3 = -bandWidth / 2; o3 <= bandWidth / 2; o3 += stepOff) {
+              var sx2 = Math.round(qcx + nnx * o3), sy2 = Math.round(qcy + nny * o3);
+              if (sx2 < 0 || sx2 >= w || sy2 < 0 || sy2 >= h) continue;
+              samples += 1;
+              /* Faixa manda na direção; área removida só guia onde a
+                 faixa sumiu sob a escrita, senão o caminho desvia
+                 para o pin/ícone vizinho em vez de seguir a via. */
+              if (remove[sy2 * w + sx2]) score += 0.4;
+              else if (isBandPixel(sy2 * w + sx2, c)) score += 3;
+            }
+          }
+          if (samples < 3) continue;
+          score = score / samples - 0.05 * Math.abs(off2);
+          if (score > bestScore) { bestScore = score; bestOff = off2; }
+        }
+        var shift = clamp(bestOff, -0.5, 0.5);
+        var mvx = dirx + nnx * shift, mvy = diry + nny * shift;
+        var mLen = Math.sqrt(mvx * mvx + mvy * mvy) || 1;
+        mvx /= mLen; mvy /= mLen;
+        cxp += mvx; cyp += mvy;
+        dirx = dirx * 0.92 + mvx * 0.08;
+        diry = diry * 0.92 + mvy * 0.08;
+        var dLen = Math.sqrt(dirx * dirx + diry * diry) || 1;
+        dirx /= dLen; diry /= dLen;
+        /* A via curva, mas não vira esquina sob a escrita: limita o
+           desvio total da direção inicial da ponta. */
+        var turn = Math.atan2(diry, dirx) - startAngle;
+        while (turn > Math.PI) turn -= 2 * Math.PI;
+        while (turn < -Math.PI) turn += 2 * Math.PI;
+        if (turn > 0.45 || turn < -0.45) {
+          var clampedAngle = startAngle + clamp(turn, -0.45, 0.45);
+          dirx = Math.cos(clampedAngle); diry = Math.sin(clampedAngle);
+        }
+        nnx = -diry; nny = dirx;
+        pathX.push(cxp); pathY.push(cyp);
+        pathNX.push(nnx); pathNY.push(nny);
+        pathRemoved.push(false);
         if (cxp < -2 || cxp > w + 1 || cyp < -2 || cyp > h + 1) {
-          if (seenRemoved && removedSteps >= 26 * s && d >= 42 * s) successEnd = d;
+          /* Rótulo encostado na borda é evidência de continuação até
+             ela: a escrita removida precisa chegar perto da borda,
+             não ter ficado para trás há muito caminho. */
+          if (seenRemoved && removedSteps >= 26 * s && d >= 42 * s &&
+              d - lastRemoved <= 70 * s) {
+            successEnd = pathX.length - 1;
+          }
           break;
         }
         var removedCount = 0, bandCount = 0, sampleCount = 0;
-        var stepOff = Math.max(1, bandWidth / 6);
         for (var o2 = -bandWidth / 2; o2 <= bandWidth / 2; o2 += stepOff) {
-          var qx = Math.round(cxp + nx * o2), qy = Math.round(cyp + ny * o2);
+          var qx = Math.round(cxp + nnx * o2), qy = Math.round(cyp + nny * o2);
           if (qx < 0 || qx >= w || qy < 0 || qy >= h) continue;
           sampleCount += 1;
           if (remove[qy * w + qx]) removedCount += 1;
@@ -2083,32 +2196,63 @@ function reconnectCoveredBands(px, w, h, remove, protect, sourceOk,
         if (sampleCount === 0) continue;
         var removedFrac = removedCount / sampleCount;
         var bandFrac = bandCount / sampleCount;
+        if (removedFrac >= 0.3) pathRemoved[pathRemoved.length - 1] = true;
         if (bandFrac >= 0.55 && removedFrac < 0.3) {
           bandRun += 1;
           otherRun = 0;
-          if (seenRemoved && removedSteps >= 24 * s) {
-            if (bandRun >= 38 * s) { successEnd = d - Math.round(38 * s); break; }
-          } else if (bandRun > 48 * s) break; /* só troca de tom da via */
+          if (seenRemoved && removedSteps >= 24 * s && bandRun >= 38 * s) {
+            successEnd = pathX.length - 1 - Math.round(38 * s);
+            break;
+          }
         } else if (removedFrac >= 0.3) {
           seenRemoved = true;
           removedSteps += 1;
+          lastRemoved = d;
           bandRun = 0;
           otherRun = 0;
         } else {
           otherRun += 1;
           bandRun = 0;
-          if (otherRun > (seenRemoved ? 34 * s : 18 * s)) break;
+          /* No Leve, entre as letras do rótulo sobra fundo não
+             removido: atravessa esse vão sem desistir da via. */
+          if (otherRun > (seenRemoved ? 64 * s : 18 * s)) break;
         }
       }
       if (successEnd < 0) continue;
-      /* Reconstrói a faixa sob a escrita: mesma cor e largura do
-         trecho visível. Desenho de outra estrutura que cruza a
-         faixa é preservado. */
+      /* Fragmentos da mesma via podem reconstruir o mesmo trecho com
+         caminhos levemente deslocados, virando banda dupla: se a
+         parte sob a escrita já foi reconstruída nesta passada, esta
+         ponta não pinta de novo. */
+      var removedPts = 0, coveredPts = 0;
+      var coverR = Math.max(4, Math.round(bandWidth * 1.6));
+      for (var pp = 0; pp <= successEnd; pp += 4) {
+        if (!pathRemoved[pp]) continue;
+        removedPts += 1;
+        var pcx0 = Math.round(pathX[pp]), pcy0 = Math.round(pathY[pp]);
+        var covered = false;
+        for (var oy = -coverR; oy <= coverR && !covered; oy += 2) {
+          for (var ox = -coverR; ox <= coverR; ox += 2) {
+            var qx2 = pcx0 + ox, qy2 = pcy0 + oy;
+            if (qx2 < 0 || qx2 >= w || qy2 < 0 || qy2 >= h) continue;
+            var qidx = qy2 * w + qx2;
+            if (!painted[qidx]) continue;
+            var pdr = px[qidx * 4] - c.r, pdg = px[qidx * 4 + 1] - c.g,
+                pdb = px[qidx * 4 + 2] - c.b;
+            if (pdr * pdr + pdg * pdg + pdb * pdb <= 225) { covered = true; break; }
+          }
+        }
+        if (covered) coveredPts += 1;
+      }
+      if (removedPts >= 5 && coveredPts / removedPts > 0.35) continue;
+      /* Reconstrói a faixa sob a escrita seguindo o caminho medido:
+         mesma cor e largura do trecho visível, ponta a ponta.
+         Desenho de outra estrutura que cruza a faixa é preservado. */
       var half = bandWidth / 2 + 0.5;
       for (var pd = 0; pd <= successEnd; pd += 1) {
-        var pcx = startX + tx * pd, pcy = startY + ty * pd;
+        var pcx = pathX[pd], pcy = pathY[pd];
+        var pnx = pathNX[pd], pny = pathNY[pd];
         for (var po = -half; po <= half; po += 1) {
-          var rx = Math.round(pcx + nx * po), ry = Math.round(pcy + ny * po);
+          var rx = Math.round(pcx + pnx * po), ry = Math.round(pcy + pny * po);
           if (rx < 0 || rx >= w || ry < 0 || ry >= h) continue;
           var ridx = ry * w + rx;
           var oc2 = comps[compId[ridx]];
@@ -2124,6 +2268,7 @@ function reconnectCoveredBands(px, w, h, remove, protect, sourceOk,
           sourceOk[ridx] = 1;
           sourceCost[ridx] = 14;
           binStructMask[ridx] = 1;
+          painted[ridx] = 1;
         }
       }
     }
