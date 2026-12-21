@@ -1548,103 +1548,199 @@ function renderSelectedPanel() {
 /* ------------------------------------------------------------------ */
 /* Limpeza refinada: a Etapa 1 deixa SOMENTE o desenho visual e as
    cores — vias, quarteirões, verde, rios e demarcação. Sem escrita,
-   pin, ponto de referência, ícone ou legenda.
-   Como funciona, em passadas sobre os pixels do print:
-   1) Detecta candidatos a "escrita/ícone" em máscaras separadas:
-      tinta escura (letras e contornos), cor saturada (pins e ícones
-      coloridos, letras coloridas), contraste local forte (ícones
-      cinzentos/pastel, sombras) e branco pequeno encostado no que já
-      foi removido (halo das letras, miolo branco do pin, plaquinhas).
-   2) Só remove componentes PEQUENOS e isolados (letras, ícones, pins).
-      Componentes longos/grandes são desenho: via, rio, parque,
-      quarteirão e demarcação ficam. Traços finos e alongados (linha
-      de demarcação, tracejado de limite) também são preservados.
-   3) Dilata um pouco a área removida para comer a franja anti-alias
-      e o halo, fecha buracos pequenos cercados (miolo do "o", do pin)
-      e preenche cada buraco com a cor do entorno mais próximo —
-      reconstruindo a via/quarteirão por baixo da letra, com a borda
-      nítida, sem borrão e sem mexer nos pixels fora da remoção.
-   4) Repete a detecção sobre o resultado para pegar restos fracos
-      (halo, sombra, contorno de ícone) que a primeira passada deixou. */
-function markComponents(mask, w, h, opts, remove) {
-  var visited = new Uint8Array(w * h);
-  var stack = new Int32Array(w * h);
-  var members = [];
-  for (var start = 0; start < w * h; start += 1) {
-    if (!mask[start] || visited[start]) continue;
+   pin, ponto de referência, ícone ou legenda. É a regra pedida ao
+   Gemini/Nano Banana ("remova as escritas, pins e ícones de
+   referência e onde houve a remoção, mantenha o fundo usando
+   recursos de preenchimento"), feita no aparelho, sem rede:
+   1) Paleta dominante do mapa: as cores que cobrem a maior parte do
+      print e as cores das estruturas longas/finas (rodovia, rio,
+      vias, demarcação). Cor de letra/pin/ícone fica fora da paleta.
+   2) Componentes conectados de cor fora da paleta, compactos e com
+      cor de escrita/pin/ícone (escura, saturada ou halo branco) são
+      removidos; estruturas longas/finas são preservadas. Cascata por
+      vizinhança remove sombra, franja anti-alias, halo fundido com
+      via branca e disco de pin da cor da rodovia.
+   3) A máscara dilata e cresce sobre halo/franja sem entrar nas
+      estruturas, e o preenchimento usa SÓ cores do desenho: cor de
+      estrutura propaga mais barato e reconecta via/rio sob a escrita,
+      fundo/quarteirão preenche o resto — sem fantasma branco do halo.
+   4) Fundo dominante chapado e segunda passada para restos fracos.
+   Intensidade Leve/Normal/Forte muda limiares, tamanhos e passadas. */
+
+function compIsStructure(c, s, w, h, n) {
+  var cw = c.maxX - c.minX + 1, ch = c.maxY - c.minY + 1;
+  var maxDim = Math.max(cw, ch);
+  var thickness = c.area / maxDim;
+  var fill = c.area / (cw * ch);
+  var haloLike = c.mn >= 238 && c.sat <= 0.08;
+  if (c.area >= 0.025 * n) return true;               /* região grande do desenho */
+  if (haloLike) return false;                          /* halo/plaquinha nunca é estrutura */
+  if (c.lum > 240 && c.sat < 0.12) return false;       /* franja pálida do halo */
+  var maxWH = Math.max(w, h);
+  if (maxDim >= 0.5 * maxWH && thickness <= 36 * s) return true;  /* atravessa o mapa */
+  var darkInk = c.lum < 105 && c.sat < 0.35;           /* tinta de letra não vira linha */
+  if (darkInk) return false;
+  if (maxDim >= 90 * s && thickness <= 30 * s && fill <= 0.38) return true; /* trecho de via/rio */
+  if (maxDim >= 26 * s && thickness <= 5.5 * s && fill <= 0.5 && c.sat < 0.45) return true; /* linha fina */
+  return false;
+}
+
+function analyzeMap(px, w, h, maxPairArea) {
+  var n = w * h, i, x, y;
+  var binId = new Int32Array(n);
+  var binMap = new Int32Array(4096).fill(-1);
+  var bins = [];
+  for (i = 0; i < n; i += 1) {
+    var r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
+    var key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+    var bi = binMap[key];
+    if (bi === -1) {
+      bi = bins.length;
+      binMap[key] = bi;
+      bins.push({ count: 0, sr: 0, sg: 0, sb: 0, maxComp: 0, hasStruct: false });
+    }
+    binId[i] = bi;
+    var bin = bins[bi];
+    bin.count += 1; bin.sr += r; bin.sg += g; bin.sb += b;
+  }
+  /* Componentes conectados de mesma cor quantizada (8 vizinhos). */
+  var compId = new Int32Array(n).fill(-1);
+  var comps = [];
+  var stack = new Int32Array(n);
+  for (var start = 0; start < n; start += 1) {
+    if (compId[start] !== -1) continue;
+    var cid = comps.length;
+    var target = binId[start];
     var sp = 0;
-    stack[sp] = start; sp += 1; visited[start] = 1;
-    members.length = 0;
-    var keepMembers = true;
-    var area = 0;
-    var minX = w, maxX = 0, minY = h, maxY = 0;
+    stack[sp] = start; sp += 1; compId[start] = cid;
+    var area = 0, minX = w, maxX = 0, minY = h, maxY = 0, sr = 0, sg = 0, sb = 0;
     while (sp > 0) {
       sp -= 1;
       var idx = stack[sp];
       area += 1;
-      if (keepMembers) {
-        members.push(idx);
-        if (members.length > opts.maxArea * 1.6 + 64) { keepMembers = false; members.length = 0; }
-      }
-      var x = idx % w, y = (idx / w) | 0;
+      sr += px[idx * 4]; sg += px[idx * 4 + 1]; sb += px[idx * 4 + 2];
+      x = idx % w; y = (idx / w) | 0;
       if (x < minX) minX = x; if (x > maxX) maxX = x;
       if (y < minY) minY = y; if (y > maxY) maxY = y;
-      for (var dy = -1; dy <= 1; dy += 1) {
-        var ny = y + dy;
-        if (ny < 0 || ny >= h) continue;
-        for (var dx = -1; dx <= 1; dx += 1) {
-          if (dx === 0 && dy === 0) continue;
-          var nx = x + dx;
-          if (nx < 0 || nx >= w) continue;
-          var nIdx = ny * w + nx;
-          if (mask[nIdx] && !visited[nIdx]) { visited[nIdx] = 1; stack[sp] = nIdx; sp += 1; }
-        }
+      var xl = x > 0, xr = x < w - 1, yu = y > 0, yd = y < h - 1;
+      if (xl && compId[idx - 1] === -1 && binId[idx - 1] === target) {
+        compId[idx - 1] = cid; stack[sp] = idx - 1; sp += 1;
+      }
+      if (xr && compId[idx + 1] === -1 && binId[idx + 1] === target) {
+        compId[idx + 1] = cid; stack[sp] = idx + 1; sp += 1;
+      }
+      if (yu && compId[idx - w] === -1 && binId[idx - w] === target) {
+        compId[idx - w] = cid; stack[sp] = idx - w; sp += 1;
+      }
+      if (yd && compId[idx + w] === -1 && binId[idx + w] === target) {
+        compId[idx + w] = cid; stack[sp] = idx + w; sp += 1;
+      }
+      if (xl && yu && compId[idx - w - 1] === -1 && binId[idx - w - 1] === target) {
+        compId[idx - w - 1] = cid; stack[sp] = idx - w - 1; sp += 1;
+      }
+      if (xr && yu && compId[idx - w + 1] === -1 && binId[idx - w + 1] === target) {
+        compId[idx - w + 1] = cid; stack[sp] = idx - w + 1; sp += 1;
+      }
+      if (xl && yd && compId[idx + w - 1] === -1 && binId[idx + w - 1] === target) {
+        compId[idx + w - 1] = cid; stack[sp] = idx + w - 1; sp += 1;
+      }
+      if (xr && yd && compId[idx + w + 1] === -1 && binId[idx + w + 1] === target) {
+        compId[idx + w + 1] = cid; stack[sp] = idx + w + 1; sp += 1;
       }
     }
-    var cw = maxX - minX + 1, ch = maxY - minY + 1;
-    if (!keepMembers || cw > opts.maxW || ch > opts.maxH || area > opts.maxArea) continue;
-    var maxDim = Math.max(cw, ch), minDim = Math.min(cw, ch);
-    var thickness = area / maxDim;
-    /* Traço fino e alongado é linha do desenho (demarcação, limite,
-       ferrovia, margem): preservar, mesmo sendo pequeno. */
-    if (opts.lineProtect && maxDim >= opts.lineMinLen && maxDim / minDim >= 3.2 &&
-        thickness <= opts.lineMaxThick) continue;
-    /* Branco só sai se estiver encostado no que já foi removido (halo,
-       miolo do pin, plaquinha com número) — via branca e quarteirão
-       claro, que não encostam em letra removida, ficam. Trecho de via
-       fino e alongado também fica, mesmo com nome por cima. */
-    if (opts.adjacencyMin) {
-      var boundary = 0, touching = 0;
-      var inComp = markComponents._stamp || (markComponents._stamp = new Int32Array(w * h));
-      if (inComp.length !== w * h) inComp = markComponents._stamp = new Int32Array(w * h);
-      markComponents._stampId = (markComponents._stampId || 0) + 1;
-      var stampId = markComponents._stampId;
-      var i, mIdx, mx2, my2;
-      for (i = 0; i < members.length; i += 1) inComp[members[i]] = stampId;
-      for (i = 0; i < members.length; i += 1) {
-        mIdx = members[i]; mx2 = mIdx % w; my2 = (mIdx / w) | 0;
-        var nb = [mx2 > 0 ? mIdx - 1 : -1, mx2 < w - 1 ? mIdx + 1 : -1,
-                  my2 > 0 ? mIdx - w : -1, my2 < h - 1 ? mIdx + w : -1];
-        for (var k = 0; k < 4; k += 1) {
-          var m = nb[k];
-          if (m < 0 || inComp[m] === stampId) continue;
-          boundary += 1;
-          if (remove[m]) touching += 1;
-        }
-      }
-      if (boundary === 0 || touching / boundary < opts.adjacencyMin) continue;
-    }
-    for (var j = 0; j < members.length; j += 1) remove[members[j]] = 1;
+    var mr = sr / area, mg = sg / area, mb = sb / area;
+    var mx = Math.max(mr, mg, mb), mn = Math.min(mr, mg, mb);
+    comps.push({
+      bin: target, area: area, minX: minX, maxX: maxX, minY: minY, maxY: maxY,
+      r: mr, g: mg, b: mb, mx: mx, mn: mn,
+      lum: 0.299 * mr + 0.587 * mg + 0.114 * mb,
+      sat: mx === 0 ? 0 : (mx - mn) / mx,
+      boundary: 0, removedBoundary: 0, removed: false, structure: false,
+      isPalette: false, distPal: 1e9
+    });
+    var bb = bins[target];
+    if (area > bb.maxComp) bb.maxComp = area;
   }
+  /* Fronteiras entre componentes vizinhos (arestas, sem deduplicar). */
+  var pairA = [], pairB = [];
+  for (y = 0; y < h; y += 1) {
+    for (x = 0; x < w; x += 1) {
+      i = y * w + x;
+      var a = compId[i];
+      if (x < w - 1) {
+        var bId = compId[i + 1];
+        if (bId !== a) {
+          comps[a].boundary += 1; comps[bId].boundary += 1;
+          if (comps[a].area <= maxPairArea && comps[bId].area <= maxPairArea) {
+            pairA.push(a); pairB.push(bId);
+          }
+        }
+      }
+      if (y < h - 1) {
+        var cId = compId[i + w];
+        if (cId !== a) {
+          comps[a].boundary += 1; comps[cId].boundary += 1;
+          if (comps[a].area <= maxPairArea && comps[cId].area <= maxPairArea) {
+            pairA.push(a); pairB.push(cId);
+          }
+        }
+      }
+    }
+  }
+  return { bins: bins, comps: comps, compId: compId, pairA: pairA, pairB: pairB };
 }
 
-function dilateRemove(remove, w, h, radius) {
+function buildPalette(analysis, w, h, s) {
+  var n = w * h;
+  var bins = analysis.bins, comps = analysis.comps;
+  var i, c;
+  for (i = 0; i < comps.length; i += 1) {
+    c = comps[i];
+    c.structure = compIsStructure(c, s, w, h, n);
+    if (c.structure) bins[c.bin].structArea = (bins[c.bin].structArea || 0) + c.area;
+  }
+  for (i = 0; i < bins.length; i += 1) {
+    var share = (bins[i].structArea || 0) / bins[i].count;
+    var binLum = 0.299 * bins[i].sr / bins[i].count +
+      0.587 * bins[i].sg / bins[i].count + 0.114 * bins[i].sb / bins[i].count;
+    /* Cor escura de pin/letra precisa provar muito mais estrutura. */
+    bins[i].hasStruct = share >= 0.1 && (binLum >= 150 || share >= 0.25);
+  }
+  for (i = 0; i < comps.length; i += 1) comps[i].binStruct = bins[comps[i].bin].hasStruct;
+  var palette = [];
+  for (i = 0; i < bins.length; i += 1) {
+    var bin = bins[i];
+    var coverage = bin.count / n;
+    var include = coverage >= 0.04 || bin.maxComp >= 0.015 * n ||
+      (bin.hasStruct && coverage >= 0.0005);
+    if (!include) continue;
+    var r = bin.sr / bin.count, g = bin.sg / bin.count, b = bin.sb / bin.count;
+    var merged = false;
+    for (var j = 0; j < palette.length; j += 1) {
+      var p = palette[j];
+      var dr = r - p.r, dg = g - p.g, db = b - p.b;
+      if (dr * dr + dg * dg + db * db < 100) { /* cores próximas: funde ponderando */
+        var tot = p.count + bin.count;
+        p.r = (p.r * p.count + r * bin.count) / tot;
+        p.g = (p.g * p.count + g * bin.count) / tot;
+        p.b = (p.b * p.count + b * bin.count) / tot;
+        p.count = tot;
+        merged = true;
+        break;
+      }
+    }
+    if (!merged) palette.push({ r: r, g: g, b: b, count: bin.count });
+  }
+  return palette;
+}
+
+function dilateRemoveProtected(remove, protect, w, h, radius) {
   for (var step = 0; step < radius; step += 1) {
     var grown = new Uint8Array(remove);
     for (var y = 0; y < h; y += 1) {
       for (var x = 0; x < w; x += 1) {
         var idx = y * w + x;
-        if (remove[idx]) continue;
+        if (remove[idx] || protect[idx]) continue;
         if ((x > 0 && remove[idx - 1]) || (x < w - 1 && remove[idx + 1]) ||
             (y > 0 && remove[idx - w]) || (y < h - 1 && remove[idx + w])) grown[idx] = 1;
       }
@@ -1653,139 +1749,116 @@ function dilateRemove(remove, w, h, radius) {
   }
 }
 
-/* Buracos pequenos totalmente cercados pela remoção (miolo da letra,
-   centro branco do pin, interior da plaquinha) também saem. Buraco
-   grande cercado por linha de demarcação não é tocado. */
-function fillSmallHoles(remove, w, h, maxArea) {
-  var seen = new Uint8Array(w * h);
-  var stack = new Int32Array(w * h);
-  var sp = 0;
-  var x, y, idx;
-  for (x = 0; x < w; x += 1) {
-    if (!remove[x] && !seen[x]) { seen[x] = 1; stack[sp] = x; sp += 1; }
-    idx = (h - 1) * w + x;
-    if (!remove[idx] && !seen[idx]) { seen[idx] = 1; stack[sp] = idx; sp += 1; }
-  }
-  for (y = 0; y < h; y += 1) {
-    idx = y * w;
-    if (!remove[idx] && !seen[idx]) { seen[idx] = 1; stack[sp] = idx; sp += 1; }
-    idx = y * w + (w - 1);
-    if (!remove[idx] && !seen[idx]) { seen[idx] = 1; stack[sp] = idx; sp += 1; }
-  }
+function fillSmallHoles(remove, keep, w, h, maxArea) {
+  var n = w * h;
+  var seen = new Uint8Array(n);
+  var stack = new Int32Array(n);
+  var sp = 0, x, y, idx;
+  function push(i) { if (!remove[i] && !seen[i]) { seen[i] = 1; stack[sp] = i; sp += 1; } }
+  for (x = 0; x < w; x += 1) { push(x); push((h - 1) * w + x); }
+  for (y = 0; y < h; y += 1) { push(y * w); push(y * w + w - 1); }
   while (sp > 0) {
-    sp -= 1;
-    idx = stack[sp];
-    x = idx % w; y = (idx / w) | 0;
-    if (x > 0 && !remove[idx - 1] && !seen[idx - 1]) { seen[idx - 1] = 1; stack[sp] = idx - 1; sp += 1; }
-    if (x < w - 1 && !remove[idx + 1] && !seen[idx + 1]) { seen[idx + 1] = 1; stack[sp] = idx + 1; sp += 1; }
-    if (y > 0 && !remove[idx - w] && !seen[idx - w]) { seen[idx - w] = 1; stack[sp] = idx - w; sp += 1; }
-    if (y < h - 1 && !remove[idx + w] && !seen[idx + w]) { seen[idx + w] = 1; stack[sp] = idx + w; sp += 1; }
+    sp -= 1; idx = stack[sp]; x = idx % w; y = (idx / w) | 0;
+    if (x > 0) push(idx - 1);
+    if (x < w - 1) push(idx + 1);
+    if (y > 0) push(idx - w);
+    if (y < h - 1) push(idx + w);
   }
   var members = [];
-  for (var start = 0; start < w * h; start += 1) {
+  for (var start = 0; start < n; start += 1) {
     if (remove[start] || seen[start]) continue;
-    sp = 0;
-    stack[sp] = start; sp += 1; seen[start] = 1;
+    sp = 0; stack[sp] = start; sp += 1; seen[start] = 1;
     members.length = 0;
     var tooBig = false;
+    var keepCount = 0;
     while (sp > 0) {
-      sp -= 1;
-      idx = stack[sp];
+      sp -= 1; idx = stack[sp];
+      if (keep && keep[idx]) keepCount += 1;
       if (!tooBig) {
         members.push(idx);
         if (members.length > maxArea) { tooBig = true; members.length = 0; }
       }
       x = idx % w; y = (idx / w) | 0;
-      if (x > 0 && !remove[idx - 1] && !seen[idx - 1]) { seen[idx - 1] = 1; stack[sp] = idx - 1; sp += 1; }
-      if (x < w - 1 && !remove[idx + 1] && !seen[idx + 1]) { seen[idx + 1] = 1; stack[sp] = idx + 1; sp += 1; }
-      if (y > 0 && !remove[idx - w] && !seen[idx - w]) { seen[idx - w] = 1; stack[sp] = idx - w; sp += 1; }
-      if (y < h - 1 && !remove[idx + w] && !seen[idx + w]) { seen[idx + w] = 1; stack[sp] = idx + w; sp += 1; }
+      if (x > 0) push(idx - 1);
+      if (x < w - 1) push(idx + 1);
+      if (y > 0) push(idx - w);
+      if (y < h - 1) push(idx + w);
     }
-    if (!tooBig) {
+    /* Buraco com desenho dentro (trecho de via cercado pelo halo) fica. */
+    if (!tooBig && keepCount <= 0.15 * members.length) {
       for (var i = 0; i < members.length; i += 1) remove[members[i]] = 1;
     }
   }
 }
 
-/* Preenche os buracos com a cor do entorno mais próximo (busca em
-   largura a partir das bordas): letra sobre a via volta a ser via,
-   letra sobre o quarteirão volta a ser quarteirão, e onde o buraco
-   cruza uma borda, as duas cores se encontram no meio — borda nítida,
-   sem borrão. Depois, uma suavização leve e seletiva só dentro do
-   buraco, sem atravessar bordas de cor. */
-function inpaintPixels(px, w, h, remove) {
+/* Preenche buracos só com cores do desenho (sourceOk): busca em
+   largura a partir das bordas + suavização seletiva sem cruzar bordas. */
+function inpaintPixels(px, w, h, remove, sourceOk, sourceCost) {
   var n = w * h;
   var sourceIdx = new Int32Array(n).fill(-1);
-  var queue = new Int32Array(n);
-  var qHead = 0, qTail = 0;
   var removedList = [];
-  var j, jx, jy;
-  for (j = 0; j < n; j += 1) {
-    if (remove[j]) { removedList.push(j); continue; }
-    jx = j % w; jy = (j / w) | 0;
-    if ((jx > 0 && remove[j - 1]) || (jx < w - 1 && remove[j + 1]) ||
-        (jy > 0 && remove[j - w]) || (jy < h - 1 && remove[j + w])) {
-      /* Cinza sem cor encostado no buraco costuma ser sombra do pin ou
-         contorno: não serve de fonte na primeira rodada, senão o
-         buraco volta cinza. Se só houver cinza em volta, a segunda
-         rodada abaixo usa ele mesmo. */
-      var sr = px[j * 4], sg = px[j * 4 + 1], sb = px[j * 4 + 2];
-      var sMx = Math.max(sr, sg, sb), sMn = Math.min(sr, sg, sb);
-      var sLum = 0.299 * sr + 0.587 * sg + 0.114 * sb;
-      if (sMx - sMn < 20 && sLum > 150 && sLum < 242) continue;
-      /* Cor muito saturada encostada (rodovia, demarcação) também não
-         é fonte na primeira rodada, para não espalhar a cor dela para
-         dentro do buraco; dentro de área colorida, a segunda rodada
-         usa ela mesmo. */
-      if (sMx > 80 && (sMx - sMn) / sMx > 0.55) continue;
-      sourceIdx[j] = j; queue[qTail] = j; qTail += 1;
-    }
-  }
+  var j;
+  for (j = 0; j < n; j += 1) if (remove[j]) removedList.push(j);
   if (removedList.length === 0) return;
-  if (qTail === 0) { /* imagem inteira removida: fundo branco */
-    for (j = 0; j < removedList.length; j += 1) {
-      px[removedList[j] * 4] = 255; px[removedList[j] * 4 + 1] = 255; px[removedList[j] * 4 + 2] = 255;
-    }
-    return;
+  /* Dijkstra multi-fonte com baldes: cor de estrutura (via/rio) custa 1
+     por passo e reconecta sob a escrita; fundo/quarteirão custa 3. */
+  var dist = new Int32Array(n).fill(1073741824);
+  var hops = new Int32Array(n);
+  var hopCap1 = Math.round(55 * clamp(w / 900, 0.5, 1.15));
+  var hopCap2 = Math.round(30 * clamp(w / 900, 0.5, 1.15));
+  var buckets = [];
+  var maxBucket = -1;
+  function bucketPush(d, idx) {
+    while (buckets.length <= d) buckets.push([]);
+    buckets[d].push(idx);
+    if (d > maxBucket) maxBucket = d;
   }
-  while (qHead < qTail) {
-    var cur = queue[qHead]; qHead += 1;
-    var cx = cur % w, cy = (cur / w) | 0;
-    var nb = [cx > 0 ? cur - 1 : -1, cx < w - 1 ? cur + 1 : -1, cy > 0 ? cur - w : -1, cy < h - 1 ? cur + w : -1];
-    for (var k = 0; k < 4; k += 1) {
-      var m = nb[k];
-      if (m >= 0 && remove[m] && sourceIdx[m] === -1) {
-        sourceIdx[m] = sourceIdx[cur]; queue[qTail] = m; qTail += 1;
-      }
-    }
-  }
-  /* Buraco cercado só de cinza: preenche a partir dele mesmo. */
-  var missing = false;
-  for (j = 0; j < removedList.length; j += 1) if (sourceIdx[removedList[j]] === -1) missing = true;
-  if (missing) {
-    qHead = 0; qTail = 0;
+  function seed(onlyOk) {
     for (j = 0; j < n; j += 1) {
       if (remove[j] || sourceIdx[j] !== -1) continue;
-      jx = j % w; jy = (j / w) | 0;
-      if ((jx > 0 && remove[j - 1] && sourceIdx[j - 1] === -1) ||
-          (jx < w - 1 && remove[j + 1] && sourceIdx[j + 1] === -1) ||
-          (jy > 0 && remove[j - w] && sourceIdx[j - w] === -1) ||
-          (jy < h - 1 && remove[j + w] && sourceIdx[j + w] === -1)) {
-        sourceIdx[j] = j; queue[qTail] = j; qTail += 1;
-      }
-    }
-    while (qHead < qTail) {
-      var cur2 = queue[qHead]; qHead += 1;
-      var cx2 = cur2 % w, cy2 = (cur2 / w) | 0;
-      var nb2 = [cx2 > 0 ? cur2 - 1 : -1, cx2 < w - 1 ? cur2 + 1 : -1, cy2 > 0 ? cur2 - w : -1, cy2 < h - 1 ? cur2 + w : -1];
-      for (var k2 = 0; k2 < 4; k2 += 1) {
-        var m2 = nb2[k2];
-        if (m2 >= 0 && remove[m2] && sourceIdx[m2] === -1) {
-          sourceIdx[m2] = sourceIdx[cur2]; queue[qTail] = m2; qTail += 1;
-        }
+      if (onlyOk && sourceOk && !sourceOk[j]) continue;
+      if (!onlyOk && sourceOk && sourceOk[j]) continue;
+      var jx = j % w, jy = (j / w) | 0;
+      if ((jx > 0 && remove[j - 1]) || (jx < w - 1 && remove[j + 1]) ||
+          (jy > 0 && remove[j - w]) || (jy < h - 1 && remove[j + w])) {
+        sourceIdx[j] = j;
+        dist[j] = 0;
+        bucketPush(0, j);
       }
     }
   }
+  function runDijkstra() {
+    var d = 0;
+    while (d <= maxBucket) {
+      var bucket = buckets[d];
+      if (!bucket || bucket.length === 0) { d += 1; continue; }
+      var cur = bucket.pop();
+      if (dist[cur] !== d) continue;
+      var step = sourceCost ? sourceCost[sourceIdx[cur]] : 1;
+      if (step === 1 && hops[cur] >= hopCap1) continue;
+      if (step === 2 && hops[cur] >= hopCap2) continue;
+      var cx = cur % w, cy = (cur / w) | 0;
+      var nd = d + step;
+      if (cx > 0) relax(cur - 1, cur, nd);
+      if (cx < w - 1) relax(cur + 1, cur, nd);
+      if (cy > 0) relax(cur - w, cur, nd);
+      if (cy < h - 1) relax(cur + w, cur, nd);
+    }
+    function relax(m, from, nd) {
+      if (!remove[m] || nd >= dist[m]) return;
+      dist[m] = nd;
+      hops[m] = hops[from] + 1;
+      sourceIdx[m] = sourceIdx[from];
+      bucketPush(nd, m);
+    }
+  }
+  seed(true);
+  runDijkstra();
+  var missing = false;
+  for (j = 0; j < removedList.length; j += 1) {
+    if (sourceIdx[removedList[j]] === -1) { missing = true; break; }
+  }
+  if (missing) { seed(false); runDijkstra(); }
   for (j = 0; j < removedList.length; j += 1) {
     var p = removedList[j];
     var src = sourceIdx[p];
@@ -1793,128 +1866,289 @@ function inpaintPixels(px, w, h, remove) {
       px[p * 4] = px[src * 4];
       px[p * 4 + 1] = px[src * 4 + 1];
       px[p * 4 + 2] = px[src * 4 + 2];
+    } else {
+      px[p * 4] = 255; px[p * 4 + 1] = 255; px[p * 4 + 2] = 255;
     }
   }
-  for (var iter = 0; iter < 2; iter += 1) {
-    var copy = new Uint8ClampedArray(px);
-    for (j = 0; j < removedList.length; j += 1) {
+  /* Suavização seletiva dentro do buraco, sem atravessar bordas de cor. */
+  for (var iter = 0; iter < 16; iter += 1) {
+    var forward = iter % 2 === 0;
+    for (var jj = 0; jj < removedList.length; jj += 1) {
+      j = forward ? jj : removedList.length - 1 - jj;
       p = removedList[j];
       var pxX = p % w, pxY = (p / w) | 0;
-      var cr = copy[p * 4], cg = copy[p * 4 + 1], cb = copy[p * 4 + 2];
-      var sumR = cr * 2, sumG = cg * 2, sumB = cb * 2, weight = 2;
-      var around = [pxX > 0 ? p - 1 : -1, pxX < w - 1 ? p + 1 : -1, pxY > 0 ? p - w : -1, pxY < h - 1 ? p + w : -1];
-      for (var a = 0; a < 4; a += 1) {
-        var q = around[a];
-        if (q < 0) continue;
-        var dr = copy[q * 4] - cr, dg = copy[q * 4 + 1] - cg, db = copy[q * 4 + 2] - cb;
-        if (dr * dr + dg * dg + db * db > 3600) continue; /* não borra a borda */
-        sumR += copy[q * 4]; sumG += copy[q * 4 + 1]; sumB += copy[q * 4 + 2]; weight += 1;
+      var cr = px[p * 4], cg = px[p * 4 + 1], cb = px[p * 4 + 2];
+      var sumR = cr, sumG = cg, sumB = cb, weight = 1;
+      if (pxX > 0) {
+        var q = p - 1;
+        var dr = px[q * 4] - cr, dg = px[q * 4 + 1] - cg, db = px[q * 4 + 2] - cb;
+        if (dr * dr + dg * dg + db * db <= 3600) {
+          sumR += px[q * 4]; sumG += px[q * 4 + 1]; sumB += px[q * 4 + 2]; weight += 1;
+        }
+      }
+      if (pxX < w - 1) {
+        q = p + 1;
+        dr = px[q * 4] - cr; dg = px[q * 4 + 1] - cg; db = px[q * 4 + 2] - cb;
+        if (dr * dr + dg * dg + db * db <= 3600) {
+          sumR += px[q * 4]; sumG += px[q * 4 + 1]; sumB += px[q * 4 + 2]; weight += 1;
+        }
+      }
+      if (pxY > 0) {
+        q = p - w;
+        dr = px[q * 4] - cr; dg = px[q * 4 + 1] - cg; db = px[q * 4 + 2] - cb;
+        if (dr * dr + dg * dg + db * db <= 3600) {
+          sumR += px[q * 4]; sumG += px[q * 4 + 1]; sumB += px[q * 4 + 2]; weight += 1;
+        }
+      }
+      if (pxY < h - 1) {
+        q = p + w;
+        dr = px[q * 4] - cr; dg = px[q * 4 + 1] - cg; db = px[q * 4 + 2] - cb;
+        if (dr * dr + dg * dg + db * db <= 3600) {
+          sumR += px[q * 4]; sumG += px[q * 4 + 1]; sumB += px[q * 4 + 2]; weight += 1;
+        }
       }
       px[p * 4] = sumR / weight; px[p * 4 + 1] = sumG / weight; px[p * 4 + 2] = sumB / weight;
     }
   }
 }
 
-/* Uma passada de detecção + preenchimento sobre os pixels. */
 function cleanPassPixels(px, w, h, t, shrink) {
   var n = w * h;
   var s = clamp(w / 900, 0.5, 1.15);
-  var ink = new Uint8Array(n), saturated = new Uint8Array(n);
-  var contrast = new Uint8Array(n), white = new Uint8Array(n);
-  var inkLum = 105 + 85 * t;            /* letras e contornos escuros/cinzentos */
-  var satThresh = 0.58 - 0.34 * t;      /* pins, ícones e letras bem coloridos */
-  var satDiff = 62 - 34 * t;
-  var whiteMin = 253 - 4 * t;          /* halo, miolo do pin, plaquinha */
-  var i, r, g, b, mx, mn, lum, sat;
-  for (i = 0; i < n; i += 1) {
-    r = px[i * 4]; g = px[i * 4 + 1]; b = px[i * 4 + 2];
-    mx = Math.max(r, g, b); mn = Math.min(r, g, b);
-    lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    sat = mx === 0 ? 0 : (mx - mn) / mx;
-    if (lum < inkLum && sat < 0.5) ink[i] = 1;
-    if (sat > satThresh && mx > 60 && mx - mn > satDiff) saturated[i] = 1;
-    if (mn > whiteMin && sat < 0.07) white[i] = 1;
-  }
-  /* Contraste local: pixel muito diferente da média do entorno é
-     ícone cinzento/pastel, sombra de pin ou resto de letra. Branco
-     fica de fora aqui (via branca não pode virar candidato). */
-  var radius = clamp(Math.round(13 * s), 6, 18);
-  var iw = w + 1;
-  var intR = new Uint32Array(iw * (h + 1));
-  var intG = new Uint32Array(iw * (h + 1));
-  var intB = new Uint32Array(iw * (h + 1));
-  var x, y;
-  for (y = 0; y < h; y += 1) {
-    var rowR = 0, rowG = 0, rowB = 0;
-    for (x = 0; x < w; x += 1) {
-      i = y * w + x;
-      rowR += px[i * 4]; rowG += px[i * 4 + 1]; rowB += px[i * 4 + 2];
-      var ii = (y + 1) * iw + (x + 1);
-      intR[ii] = intR[ii - iw] + rowR;
-      intG[ii] = intG[ii - iw] + rowG;
-      intB[ii] = intB[ii - iw] + rowB;
+  var analysis = analyzeMap(px, w, h, 0.07 * n);
+  var comps = analysis.comps, compId = analysis.compId;
+  var palette = buildPalette(analysis, w, h, s);
+  var D = (40 - 15 * t) * (shrink < 1 ? 0.94 : 1);       /* distância até a paleta */
+  var capArea = (0.008 + 0.028 * t) * n * shrink;        /* maior componente removível */
+  var darkLum = 138 + 36 * t;
+  var satThresh = 0.52 - 0.20 * t;
+  var adjThresh = 0.24 - 0.13 * t;
+  var i, c;
+  var palettePixels = 0;
+  for (i = 0; i < comps.length; i += 1) {
+    c = comps[i];
+    var best = 1e18;
+    for (var j = 0; j < palette.length; j += 1) {
+      var dr = c.r - palette[j].r, dg = c.g - palette[j].g, db = c.b - palette[j].b;
+      var d2 = dr * dr + dg * dg + db * db;
+      if (d2 < best) best = d2;
     }
+    c.distPal = Math.sqrt(best);
+    c.isPalette = c.distPal <= D;
+    if (c.isPalette) palettePixels += c.area;
   }
-  var contrastThresh = 80 - 30 * t;     /* distância de cor até a média local */
-  var contrastSq = contrastThresh * contrastThresh;
-  for (y = 0; y < h; y += 1) {
-    var y0 = Math.max(0, y - radius), y1 = Math.min(h, y + radius + 1);
-    for (x = 0; x < w; x += 1) {
-      i = y * w + x;
-      r = px[i * 4]; g = px[i * 4 + 1]; b = px[i * 4 + 2];
-      mn = Math.min(r, g, b);
-      if (mn > 242 && Math.max(r, g, b) - mn < 18) continue; /* branco: via/halo */
-      var x0 = Math.max(0, x - radius), x1 = Math.min(w, x + radius + 1);
-      var count = (x1 - x0) * (y1 - y0);
-      var aIdx = y0 * iw + x0, bIdx = y0 * iw + x1, cIdx = y1 * iw + x0, dIdx = y1 * iw + x1;
-      var meanR = (intR[dIdx] - intR[bIdx] - intR[cIdx] + intR[aIdx]) / count;
-      var meanG = (intG[dIdx] - intG[bIdx] - intG[cIdx] + intG[aIdx]) / count;
-      var meanB = (intB[dIdx] - intB[bIdx] - intB[cIdx] + intB[aIdx]) / count;
-      var dr = r - meanR, dg = g - meanG, db = b - meanB;
-      if (dr * dr + dg * dg + db * db > contrastSq) { contrast[i] = 1; continue; }
-      /* Sombra de pin/ícone: cinza sem cor, mais escuro que o entorno. */
-      var mx2 = Math.max(r, g, b);
-      var lum2 = 0.299 * r + 0.587 * g + 0.114 * b;
-      var meanLum = 0.299 * meanR + 0.587 * meanG + 0.114 * meanB;
-      if (mx2 - mn < 22 && lum2 < 240 && meanLum - lum2 > 30 - 12 * t) contrast[i] = 1;
+  var conservative = palettePixels / n < 0.55; /* imagem fora do padrão de mapa */
+  if (conservative) capArea *= 0.4;
+
+  /* 1) Remoção direta: componente compacto fora da paleta com cor de
+        escrita/pin/ícone (escura, saturada ou halo branco). */
+  for (i = 0; i < comps.length; i += 1) {
+    c = comps[i];
+    if (c.structure || c.isPalette || c.area > capArea) continue;
+    var dcw = c.maxX - c.minX + 1, dch = c.maxY - c.minY + 1;
+    var dMax = Math.max(dcw, dch);
+    if (c.binStruct && dMax >= 40 * s && c.area / dMax <= 14 * s) continue;
+    if (dMax >= 45 * s && c.area / dMax <= 8 * s &&
+        c.area / (dcw * dch) <= 0.6 && c.lum >= 105) continue;
+    var haloLike = c.mn >= 238 && c.sat <= 0.08;
+    if (c.lum <= darkLum) c.removed = true;
+    else if (c.sat >= satThresh && c.mx - c.mn >= 45 && (c.lum <= 190 || (c.sat >= 0.55 && dMax <= 110 * s && c.area <= capArea * 0.4))) c.removed = true;
+    else if (haloLike) c.removed = true;
+    else if (c.area <= 12 * s * s && (c.lum < 195 || c.sat > 0.3)) c.removed = true;
+  }
+
+  /* 2) Cascata por vizinhança: sombra, franja anti-alias, halo que é
+        cor da paleta (via branca) e disco de pin da cor da rodovia. */
+  var pairList = [];
+  for (i = 0; i < analysis.pairA.length; i += 1) {
+    var qa = analysis.pairA[i], qb = analysis.pairB[i];
+    var ca = comps[qa], cb = comps[qb];
+    if (!ca.structure && !cb.structure &&
+        ca.area <= capArea * 1.7 && cb.area <= capArea * 1.7) pairList.push([qa, qb]);
+  }
+  for (var iter = 0; iter < 8; iter += 1) {
+    for (i = 0; i < comps.length; i += 1) comps[i].removedBoundary = 0;
+    for (i = 0; i < pairList.length; i += 1) {
+      var pa = pairList[i][0], pb = pairList[i][1];
+      if (comps[pa].removed && !comps[pb].removed) comps[pb].removedBoundary += 1;
+      else if (comps[pb].removed && !comps[pa].removed) comps[pa].removedBoundary += 1;
     }
+    var changed = false;
+    for (i = 0; i < comps.length; i += 1) {
+      c = comps[i];
+      if (c.removed || c.structure || c.boundary === 0) continue;
+      var share = c.removedBoundary / c.boundary;
+      if (share === 0) continue;
+      var cw = c.maxX - c.minX + 1, ch = c.maxY - c.minY + 1;
+      var maxDim = Math.max(cw, ch), minDim = Math.min(cw, ch);
+      var thickness = c.area / maxDim;
+      var fill = c.area / (cw * ch);
+      var halo = c.mn >= 238 && c.sat <= 0.08;
+      var removeIt = false;
+      if (!c.isPalette) {
+        if (c.area <= capArea * 1.7) {
+          var lightDesat = c.lum > 190 && c.sat < 0.16 && !halo;
+          if (c.sat < 0.12 && c.lum >= 170 && c.lum < 235) removeIt = share >= 0.18;
+          else if (c.binStruct && maxDim >= 40 * s && thickness <= 14 * s) removeIt = share >= 0.7;
+          else if (maxDim >= 90 * s && thickness <= 30 * s && fill <= 0.55) removeIt = share >= 0.55;
+          else if (lightDesat) removeIt = share >= (c.lum > 238 && c.sat < 0.12 ? 0.2 : 0.3);
+          else removeIt = share >= adjThresh;
+        }
+      } else if (!conservative && c.area <= Math.min(capArea, 11000 * s * s)) {
+        if (c.sat < 0.12 && c.lum >= 170 && c.lum < 235 && share >= 0.18) { c.removed = true; changed = true; continue; }
+        if (c.binStruct && !halo && c.lum <= 240) { if (share >= 0.85) c.removed = true, changed = true; continue; }
+        var roadLike = maxDim / minDim >= 4 && thickness >= 9 * s &&
+          thickness <= 26 * s && fill >= 0.68;
+        if (share >= 0.65) removeIt = true;                    /* cercado pelo removido */
+        else if (halo && c.mn >= 251 && !roadLike && share >= 0.12) removeIt = true;
+        else if (!roadLike && c.lum > 240 && c.sat < 0.1 && c.distPal > 12 && share >= 0.18) removeIt = true;
+        else if (!halo && share >= 0.42) removeIt = true;
+      }
+      if (removeIt) { c.removed = true; changed = true; }
+    }
+    if (!changed) break;
+  }
+
+  /* 3) Máscara + proteção das estruturas; dilatação come a franja sem
+        entrar em via/rio/demarcação nem em cor do desenho (exceto halo). */
+  var dom = null;
+  for (i = 0; i < palette.length; i += 1) {
+    if (!dom || palette[i].count > dom.count) dom = palette[i];
   }
   var remove = new Uint8Array(n);
-  var lineOpts = { lineProtect: true, lineMinLen: 18 * s, lineMaxThick: 7.5 * s };
-  markComponents(ink, w, h, {
-    maxW: (34 + 46 * t) * s * shrink, maxH: (38 + 48 * t) * s * shrink,
-    maxArea: (1400 + 2600 * t) * s * s * shrink,
-    lineProtect: lineOpts.lineProtect, lineMinLen: lineOpts.lineMinLen, lineMaxThick: lineOpts.lineMaxThick
-  }, remove);
-  markComponents(saturated, w, h, {
-    maxW: (52 + 58 * t) * s * shrink, maxH: (62 + 66 * t) * s * shrink,
-    maxArea: (3200 + 5200 * t) * s * s * shrink,
-    lineProtect: lineOpts.lineProtect, lineMinLen: lineOpts.lineMinLen, lineMaxThick: lineOpts.lineMaxThick
-  }, remove);
-  markComponents(contrast, w, h, {
-    maxW: (46 + 52 * t) * s * shrink, maxH: (52 + 58 * t) * s * shrink,
-    maxArea: (2400 + 4200 * t) * s * s * shrink,
-    lineProtect: lineOpts.lineProtect, lineMinLen: lineOpts.lineMinLen, lineMaxThick: lineOpts.lineMaxThick
-  }, remove);
-  /* Branco pequeno encostado no removido: halo, miolo, plaquinha,
-     botão/legenda branca com ícone dentro. */
-  markComponents(white, w, h, {
-    maxW: (170 + 130 * t) * s * shrink, maxH: (95 + 75 * t) * s * shrink,
-    maxArea: (10000 + 10000 * t) * s * s * shrink,
-    adjacencyMin: 0.14
-  }, remove);
-  dilateRemove(remove, w, h, Math.max(1, Math.round(1 + 3 * t) - (shrink < 1 ? 1 : 0)));
-  fillSmallHoles(remove, w, h, (2500 + 6500 * t) * s * s);
-  inpaintPixels(px, w, h, remove);
+  var protect = new Uint8Array(n);
+  var sourceOk = new Uint8Array(n);
+  var sourceCost = new Uint8Array(n).fill(4);
+  var binStructMask = new Uint8Array(n);
+  var snapThinMask = new Uint8Array(n);
+  for (i = 0; i < n; i += 1) {
+    c = comps[compId[i]];
+    if (c.binStruct) {
+      binStructMask[i] = 1;
+      var ccw = c.maxX - c.minX + 1, cch = c.maxY - c.minY + 1;
+      var cdr = dom ? c.r - dom.r : 99, cdg = dom ? c.g - dom.g : 99, cdb = dom ? c.b - dom.b : 99;
+      if (dom && Math.max(ccw, cch) <= 130 * s && c.area / Math.max(ccw, cch) <= 7 * s &&
+          cdr * cdr + cdg * cdg + cdb * cdb <= 576) snapThinMask[i] = 1;
+    }
+    if (c.removed) remove[i] = 1;
+    else {
+      if (c.structure && c.area < 0.025 * n) protect[i] = 1;
+      if ((c.isPalette && c.distPal <= Math.max(14, D * 0.6)) ||
+          (c.structure && c.binStruct) ||
+          (c.area >= 3000 * s * s && c.lum > 185 && c.sat < 0.15)) sourceOk[i] = 1;
+      if (c.binStruct && dom) {
+        var sdr = c.r - dom.r, sdg = c.g - dom.g, sdb = c.b - dom.b;
+        if (sdr * sdr + sdg * sdg + sdb * sdb >= 900) {
+          var scw = c.maxX - c.minX + 1, sch = c.maxY - c.minY + 1;
+          sourceCost[i] = c.area / Math.max(scw, sch) >= 6 * s ? 1 : 2;
+        } else if (c.sat < 0.12 && c.lum < 235) sourceCost[i] = 6;
+      } else if (c.sat < 0.12 && c.lum < 235) sourceCost[i] = 6;
+    }
+  }
+  dilateRemoveProtected(remove, protect, w, h, t > 0.8 ? 2 : 1);
+  /* Cresce um pouco só sobre halo/franja perto do removido. */
+  var growR = Math.round((5 + 6 * t) * s);
+  var dist = new Int32Array(n).fill(-1);
+  var queue = new Int32Array(n);
+  var qHead = 0, qTail = 0;
+  for (i = 0; i < n; i += 1) if (remove[i]) { dist[i] = 0; queue[qTail] = i; qTail += 1; }
+  while (qHead < qTail) {
+    var cur = queue[qHead]; qHead += 1;
+    if (dist[cur] >= growR) continue;
+    var cx = cur % w, cy = (cur / w) | 0;
+    var nb = [cx > 0 ? cur - 1 : -1, cx < w - 1 ? cur + 1 : -1,
+              cy > 0 ? cur - w : -1, cy < h - 1 ? cur + w : -1];
+    for (var k = 0; k < 4; k += 1) {
+      var m = nb[k];
+      if (m < 0 || dist[m] !== -1 || protect[m]) continue;
+      var mc = comps[compId[m]];
+      if (mc.binStruct && !mc.isPalette) continue;
+      var mHalo = mc.mn >= 238 && mc.sat <= 0.08;
+      var mFringe = mc.lum > 240 && mc.sat < 0.1 && mc.distPal > 10;
+      var mGrey = mc.sat < 0.12 && mc.lum >= 170 && mc.lum < 235 && !mc.structure;
+      if (!mHalo && !mFringe && !mGrey && mc.isPalette) continue;
+      if (!mHalo && !mFringe && !mGrey && (mc.distPal > 1.25 * D || mc.lum <= 190)) continue;
+      dist[m] = dist[cur] + 1;
+      remove[m] = 1;
+      queue[qTail] = m; qTail += 1;
+    }
+  }
+  /* Halo branco fundido com via branca: come mais fundo só no halo. */
+  var haloR = Math.round(14 * s);
+  dist.fill(-1); qHead = 0; qTail = 0;
+  for (i = 0; i < n; i += 1) if (remove[i]) { dist[i] = 0; queue[qTail] = i; qTail += 1; }
+  while (qHead < qTail) {
+    var hcur = queue[qHead]; qHead += 1;
+    if (dist[hcur] >= haloR) continue;
+    var hcx = hcur % w, hcy = (hcur / w) | 0;
+    var hnb = [hcx > 0 ? hcur - 1 : -1, hcx < w - 1 ? hcur + 1 : -1,
+               hcy > 0 ? hcur - w : -1, hcy < h - 1 ? hcur + w : -1];
+    for (var hk = 0; hk < 4; hk += 1) {
+      var hm = hnb[hk];
+      if (hm < 0 || dist[hm] !== -1 || protect[hm]) continue;
+      var hmc = comps[compId[hm]];
+      if (!(hmc.mn >= 252 && hmc.sat <= 0.05)) continue;
+      dist[hm] = dist[hcur] + 1;
+      remove[hm] = 1;
+      queue[qTail] = hm; qTail += 1;
+    }
+  }
+  fillSmallHoles(remove, sourceOk, w, h, (1600 + 5200 * t) * s * s);
+  /* Quem virou remoção não é fonte de preenchimento. */
+  for (i = 0; i < n; i += 1) if (remove[i]) sourceOk[i] = 0;
+  inpaintPixels(px, w, h, remove, sourceOk, sourceCost);
+  /* Fundo dominante chapado: some o ruído JPEG e a silhueta da franja. */
+  if (dom && dom.count / n >= 0.25) {
+    var domMn = Math.min(dom.r, dom.g, dom.b);
+    /* Perto do removido, sombra/franja/preenchimento pálido vira fundo. */
+    var nearDist = new Int32Array(n).fill(-1);
+    var nq = new Int32Array(n);
+    var nHead = 0, nTail = 0;
+    for (i = 0; i < n; i += 1) if (remove[i]) { nearDist[i] = 0; nq[nTail] = i; nTail += 1; }
+    var nearR = Math.round(16 * s);
+    while (nHead < nTail) {
+      var ncur = nq[nHead]; nHead += 1;
+      if (nearDist[ncur] >= nearR) continue;
+      var ncx = ncur % w, ncy = (ncur / w) | 0;
+      var nnb = [ncx > 0 ? ncur - 1 : -1, ncx < w - 1 ? ncur + 1 : -1,
+                 ncy > 0 ? ncur - w : -1, ncy < h - 1 ? ncur + w : -1];
+      for (var nk = 0; nk < 4; nk += 1) {
+        var nm = nnb[nk];
+        if (nm >= 0 && nearDist[nm] === -1) {
+          nearDist[nm] = nearDist[ncur] + 1; nq[nTail] = nm; nTail += 1;
+        }
+      }
+    }
+    for (i = 0; i < n; i += 1) {
+      if (binStructMask[i] && !snapThinMask[i]) continue; /* cor de via/rio fica */
+      var ddr = px[i * 4] - dom.r, ddg = px[i * 4 + 1] - dom.g, ddb = px[i * 4 + 2] - dom.b;
+      var dd2 = ddr * ddr + ddg * ddg + ddb * ddb;
+      var snap = dd2 <= 196 && !binStructMask[i];
+      if (!snap && binStructMask[i] && nearDist[i] !== -1 && nearDist[i] <= 6 && dd2 <= 1156) {
+        var tr = px[i * 4], tg = px[i * 4 + 1], tb = px[i * 4 + 2];
+        var tMx = Math.max(tr, tg, tb), tMn = Math.min(tr, tg, tb);
+        var tLum = 0.299 * tr + 0.587 * tg + 0.114 * tb;
+        snap = (tMx === 0 ? 0 : (tMx - tMn) / tMx) < 0.18 && tLum > 190;
+      }
+      if (!snap && !binStructMask[i] && nearDist[i] !== -1 && dd2 <= 1600) {
+        var pr = px[i * 4], pg = px[i * 4 + 1], pb = px[i * 4 + 2];
+        var pMx = Math.max(pr, pg, pb), pMn = Math.min(pr, pg, pb);
+        var pLum = 0.299 * pr + 0.587 * pg + 0.114 * pb;
+        var pSat = pMx === 0 ? 0 : (pMx - pMn) / pMx;
+        snap = pSat < 0.22 && pLum > 165 && !(pMn >= 248 && domMn < 240);
+      }
+      if (snap) {
+        px[i * 4] = dom.r; px[i * 4 + 1] = dom.g; px[i * 4 + 2] = dom.b;
+      }
+    }
+  }
 }
 
-/* Limpa os pixels do print mantendo só desenho e cores.
-   intensity: 0,35 Leve · 0,65 Normal · 0,95 Forte. */
 function cleanMapPixels(px, w, h, intensity) {
   var t = clamp(intensity, 0, 1);
   var passes = t > 0.8 ? 3 : 2;
   for (var pass = 0; pass < passes; pass += 1) {
-    cleanPassPixels(px, w, h, pass === 0 ? t : t * 0.88, pass === 0 ? 1 : 0.82);
+    cleanPassPixels(px, w, h, pass === 0 ? t : t * 0.92, pass === 0 ? 1 : 0.85);
   }
 }
 
@@ -1941,7 +2175,8 @@ function eraseMaskOnCanvas(canvas, maskCanvas) {
   var image = ctx.getImageData(0, 0, w, h);
   var maskCtx = maskCanvas.getContext("2d");
   var maskData = maskCtx.getImageData(0, 0, maskCanvas.width, maskCanvas.height).data;
-  var remove = new Uint8Array(w * h);
+  var n = w * h;
+  var remove = new Uint8Array(n);
   var mw = maskCanvas.width, mh = maskCanvas.height;
   for (var y = 0; y < h; y += 1) {
     var my = Math.min(mh - 1, Math.floor((y / h) * mh));
@@ -1950,8 +2185,44 @@ function eraseMaskOnCanvas(canvas, maskCanvas) {
       if (maskData[(my * mw + mx) * 4 + 3] > 10) remove[y * w + x] = 1;
     }
   }
-  dilateRemove(remove, w, h, 1);
-  inpaintPixels(image.data, w, h, remove);
+  /* Preenche só com cores do desenho (paleta), igual à limpeza. */
+  var s = clamp(w / 900, 0.5, 1.15);
+  var analysis = analyzeMap(image.data, w, h, 0.07 * n);
+  var palette = buildPalette(analysis, w, h, s);
+  var dom = null;
+  for (var i = 0; i < palette.length; i += 1) {
+    if (!dom || palette[i].count > dom.count) dom = palette[i];
+  }
+  var comps = analysis.comps, compId = analysis.compId;
+  for (i = 0; i < comps.length; i += 1) {
+    var c = comps[i];
+    var best = 1e18;
+    for (var j = 0; j < palette.length; j += 1) {
+      var dr = c.r - palette[j].r, dg = c.g - palette[j].g, db = c.b - palette[j].b;
+      var d2 = dr * dr + dg * dg + db * db;
+      if (d2 < best) best = d2;
+    }
+    c.distPal = Math.sqrt(best);
+    c.isPalette = c.distPal <= 32;
+  }
+  var protect = new Uint8Array(n);
+  var sourceOk = new Uint8Array(n);
+  var sourceCost = new Uint8Array(n).fill(4);
+  for (i = 0; i < n; i += 1) {
+    c = comps[compId[i]];
+    if (c.structure && c.area < 0.025 * n) protect[i] = 1;
+    if ((c.isPalette && c.distPal <= 19) || (c.structure && c.binStruct)) sourceOk[i] = 1;
+    if (c.binStruct && dom) {
+      var sdr = c.r - dom.r, sdg = c.g - dom.g, sdb = c.b - dom.b;
+      if (sdr * sdr + sdg * sdg + sdb * sdb >= 900) {
+        var scw = c.maxX - c.minX + 1, sch = c.maxY - c.minY + 1;
+        sourceCost[i] = c.area / Math.max(scw, sch) >= 6 * s ? 1 : 2;
+      } else if (c.sat < 0.12 && c.lum < 235) sourceCost[i] = 6;
+    } else if (c.sat < 0.12 && c.lum < 235) sourceCost[i] = 6;
+  }
+  dilateRemoveProtected(remove, protect, w, h, 1);
+  for (i = 0; i < n; i += 1) if (remove[i]) sourceOk[i] = 0;
+  inpaintPixels(image.data, w, h, remove, sourceOk, sourceCost);
   ctx.putImageData(image, 0, 0);
   return canvas;
 }
