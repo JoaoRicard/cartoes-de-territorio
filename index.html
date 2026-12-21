@@ -134,6 +134,8 @@
       .wf-ref-list { list-style: none; margin: 0.75rem 0 0; padding: 0; display: grid; gap: 0.6rem; }
       .wf-ref-item { border: 1px solid var(--border); border-radius: 0.75rem; background: var(--bg); padding: 0.6rem; }
       .wf-ref-item.wf-ref-selected { outline: 3px solid var(--accent); }
+      .wf-style-preview { margin-top: 0.75rem; border: 2px dashed var(--accent); border-radius: 0.75rem; padding: 0.75rem; background: var(--bg); }
+      .wf-style-preview img { display: block; width: 100%; max-height: 52vh; object-fit: contain; border-radius: 0.6rem; outline: 1px solid var(--border); background: #fff; margin-top: 0.5rem; }
       @media print { body { background: #fff; } }
     </style>
   </head>
@@ -417,6 +419,8 @@ function normalizeCard(raw) {
       ? raw.referenceOriginalDataUrl : null,
     referenceCleanDataUrl: typeof raw.referenceCleanDataUrl === "string" && raw.referenceCleanDataUrl.indexOf("data:image/") === 0
       ? raw.referenceCleanDataUrl : null,
+    referenceCleanBaseDataUrl: typeof raw.referenceCleanBaseDataUrl === "string" && raw.referenceCleanBaseDataUrl.indexOf("data:image/") === 0
+      ? raw.referenceCleanBaseDataUrl : null,
     updatedAt: raw.updatedAt || new Date().toISOString()
   };
 }
@@ -776,9 +780,10 @@ function renderLibrary() {
     "(Leve, Normal ou Forte), apague o que sobrar com o pincel apagar e aprove o mapa limpo. A referência fica por baixo " +
     "do desenho e <strong>não sai</strong> na impressão nem na imagem baixada.</li>" +
     "<li>Na <strong>Etapa 2</strong>, adicione os seus pontos de referência sobre o mapa limpo: dá para mover (ponto, cotovelo " +
-    "da linha guia e nome), renomear e remover na lista de pontos, com desfazer/refazer. Na <strong>Etapa 3</strong>, " +
-    "escolha a paleta do fundo e dos quarteirões — as vias ficam em preto sólido — e toque em Aplicar e concluir. " +
-    "Dá para voltar de etapa sem perder o desenho.</li>" +
+    "da linha guia e nome), renomear e remover na lista de pontos, com desfazer/refazer. Se o mapa já estiver bom, toque em " +
+    "<strong>Concluir sem estilizar</strong> e ele fica nas cores originais. A <strong>Etapa 3</strong> é opcional: escolha uma paleta " +
+    "para ver a prévia e só confirme se quiser aplicar — nada muda de cor automaticamente, e dá para desfazer a estilização " +
+    "voltando ao mapa limpo guardado. Dá para voltar de etapa sem perder o desenho.</li>" +
     "<li>Com a ferramenta <strong>Área</strong>, toque nos cantos acompanhando o contorno indicado. " +
     "Com <strong>Via</strong>, trace cada rua/estrada sobre o print — só o que está na referência, sem inventar ruas nem ligações.</li>" +
     "<li>Adicione os <strong>pontos de referência</strong> e os <strong>nomes de vias</strong>, arrastando cada nome até ficar legível. " +
@@ -1250,7 +1255,7 @@ function editorUndo() {
   if (!previous) return;
   E.past = E.past.slice(0, -1);
   E.future = [JSON.stringify(E.data)].concat(E.future).slice(0, 80);
-  E.draft = []; E.selectedId = null;
+  E.draft = []; E.selectedId = null; E.stylePreview = null;
   setEditorData(JSON.parse(previous));
   renderWorkflow(); renderTools(); renderSelectedPanel(); renderSettingsPanel(); renderRefPanel(); updateEditorChrome();
 }
@@ -1259,7 +1264,7 @@ function editorRedo() {
   if (!next) return;
   E.future = E.future.slice(1);
   E.past = E.past.concat([JSON.stringify(E.data)]).slice(-80);
-  E.draft = []; E.selectedId = null;
+  E.draft = []; E.selectedId = null; E.stylePreview = null;
   setEditorData(JSON.parse(next));
   renderWorkflow(); renderTools(); renderSelectedPanel(); renderSettingsPanel(); renderRefPanel(); updateEditorChrome();
 }
@@ -4596,8 +4601,13 @@ function processReferenceCleaning() {
         source.width = img.naturalWidth; source.height = img.naturalHeight;
         source.getContext("2d").drawImage(img, 0, 0);
         var cleaned = cleanMapCanvas(source, intensity / 100);
-        if (E.data.workflow && E.data.workflow.style) recolorMapCanvas(cleaned, E.data.workflow.style);
         if (E.brushMask) eraseMaskOnCanvas(cleaned, E.brushMask);
+        /* Mapa limpo guardado, nas cores originais e com o retoque do
+           pincel: é para ele que "desfazer estilização" volta, mesmo
+           depois de aplicar um preset forte. */
+        E.card.referenceCleanBaseDataUrl = cleaned.toDataURL("image/jpeg", 0.86);
+        E.baseStale = false;
+        if (E.data.workflow && E.data.workflow.style) recolorMapCanvas(cleaned, E.data.workflow.style);
         E.cleanSize = { w: cleaned.width, h: cleaned.height };
         E.cleanUndo = []; E.cleanRedo = [];
         E.card.referenceCleanDataUrl = cleaned.toDataURL("image/jpeg", 0.86);
@@ -4634,9 +4644,11 @@ function setWorkflowStage(stage, extra) {
 
 /* Presets equivalentes aos temas do Styling Wizard do Google Maps,
    aplicados sem chave de API: cores do cartão + segmentação/recoloração
-   do mapa limpo. O primeiro é o modelo padrão da Etapa 3: fundo
+   do mapa limpo. O primeiro é o modelo verde e laranja: fundo
    verde-claro, quarteirões em laranja vivo, ruas finas pretas,
-   rodovia larga cinza-azulada com borda preta e rio azul. */
+   rodovia larga cinza-azulada com borda preta e rio azul. Nenhum
+   preset entra sozinho: na Etapa 3 ele aparece primeiro como prévia
+   e só é aplicado com a confirmação de quem está editando. */
 var STYLE_PRESETS = [
   { name: "Modelo verde e laranja", bg: "#d4f1d2", area: "#ff8925", road: "#111111", water: "#6fa8c8", park: "#a9dba0", highway: "#93a8b8" },
   { name: "Limpo sem rótulos", bg: "#f5f5f5", area: "#f7b267", road: "#383838", water: "#aad3df", park: "#c8e6c9", highway: "#9db3c4", labelsOff: true },
@@ -4670,6 +4682,7 @@ function blendRgb(a,b,t){return[a[0]*(1-t)+b[0]*t,a[1]*(1-t)+b[1]*t,a[2]*(1-t)+b
    borda preta e rio azul — o visual esperado da Etapa 3. */
 function recolorPixels(px,w,h,style){
   var total=w*h, minDim=Math.min(w,h), maxDim=Math.max(w,h);
+  var k=0, inf=null; /* declarados: o script roda em modo estrito */
   var bg=hexToRgb(style.bg)||[212,241,210];
   var area=hexToRgb(style.area)||[255,137,37];
   var road=hexToRgb(style.road)||[17,17,17];
@@ -4886,7 +4899,7 @@ function parseWizardStyle(text) {
   if (Object.keys(style).length === 0) throw new Error("sem-regras");
   return { style: style, notes: notes, ignored: ignored };
 }
-function applyStyleToCard(style) {
+function applyStyleToCard(style, previewUrl) {
   var next = clone(E.data);
   if (style.bg) next.bg = style.bg;
   if (style.area) next.areaColor = style.area;
@@ -4899,11 +4912,155 @@ function applyStyleToCard(style) {
   }
   next.showRefs = !style.labelsOff;
   next.workflow = next.workflow || { stage: 3, intensity: 65, mode: "clean" };
+  /* Guarda as cores do cartão de antes do primeiro estilo, para o
+     "desfazer estilização" voltar exatamente a elas. Em cartão já
+     estilizado por versão anterior (sem esse registro), volta ao
+     padrão do cartão. */
+  if (!next.workflow.style) {
+    next.workflow.preStyle = {
+      bg: E.data.bg, areaColor: E.data.areaColor,
+      roadColor: E.data.roadColor || "#111111", showRefs: E.data.showRefs !== false
+    };
+  } else if (!next.workflow.preStyle) {
+    next.workflow.preStyle = { bg: "#cfe8c9", areaColor: "#f7b267", roadColor: "#111111", showRefs: true };
+  }
+  delete next.workflow.noStyle;
   next.workflow.style = Object.assign({}, style, { v: 2 });
+  E.stylePreview = null;
   commitData(next);
+  if (previewUrl) {
+    /* A prévia confirmada é exatamente a imagem que entra no cartão;
+       o mapa limpo guardado continua intacto por baixo. */
+    E.card.referenceCleanDataUrl = previewUrl;
+    if (!E.data.workflow || E.data.workflow.mode !== "original") {
+      E.card.referenceDataUrl = previewUrl;
+    }
+    saveLibrary(true);
+    renderWorkflow(); renderSettingsPanel(); updateSvg();
+  } else {
+    renderWorkflow(); renderSettingsPanel(); updateSvg();
+    /* Recolore o mapa limpo por baixo com o mesmo estilo. */
+    if (E.card.referenceOriginalDataUrl) processReferenceCleaning();
+  }
+}
+
+/* Volta ao mapa limpo guardado, nas cores originais, e às cores do
+   cartão de antes da estilização. Sem estilo aplicado, só cancela a
+   prévia pendente e registra a escolha de manter as cores originais. */
+function restoreOriginalColors() {
+  if (!E) return false;
+  var wf = E.data.workflow;
+  var hadStyle = Boolean(wf && wf.style);
+  var hadPreview = Boolean(E.stylePreview);
+  E.stylePreview = null;
+  if (!hadStyle && !hadPreview && wf && wf.noStyle) {
+    renderWorkflow(); updateSvg();
+    return false;
+  }
+  var next = clone(E.data);
+  next.workflow = next.workflow || { stage: 3, intensity: 65, mode: "clean" };
+  var pre = next.workflow.preStyle;
+  delete next.workflow.style;
+  delete next.workflow.preStyle;
+  next.workflow.noStyle = true;
+  if (hadStyle) {
+    if (pre) {
+      next.bg = pre.bg || next.bg;
+      next.areaColor = pre.areaColor || next.areaColor;
+      next.roadColor = pre.roadColor || "#111111";
+      next.showRefs = pre.showRefs !== false;
+    } else {
+      next.bg = "#cfe8c9"; next.areaColor = "#f7b267";
+      next.roadColor = "#111111"; next.showRefs = true;
+    }
+  }
+  commitData(next);
+  if (hadStyle) {
+    var base = E.card.referenceCleanBaseDataUrl;
+    if (base && !E.baseStale) {
+      E.card.referenceCleanDataUrl = base;
+      if (!E.data.workflow || E.data.workflow.mode !== "original") {
+        E.card.referenceDataUrl = base;
+      }
+      saveLibrary(true);
+    } else if (E.card.referenceOriginalDataUrl) {
+      /* Cartão estilizado antes de existir o mapa limpo guardado (ou
+         retoque feito sobre o mapa já estilizado): refaz a limpeza a
+         partir do print, agora sem estilo, e guarda o resultado. */
+      processReferenceCleaning();
+      renderSettingsPanel(); updateSvg();
+      return true;
+    }
+  }
   renderWorkflow(); renderSettingsPanel(); updateSvg();
-  /* Recolore o mapa limpo por baixo com o mesmo estilo. */
-  if (E.card.referenceOriginalDataUrl) processReferenceCleaning();
+  return hadStyle || hadPreview;
+}
+
+/* Gera a prévia de um estilo sobre o mapa limpo guardado, sem aplicar
+   nada ao cartão. Só a confirmação ("Aplicar esta prévia") grava. */
+function previewStyle(style, label, presetIndex) {
+  if (!E) return;
+  var cardId = E.card.id;
+  var pv = { style: clone(style), label: label, presetIndex: presetIndex, url: null, pending: true };
+  E.stylePreview = pv;
+  E.notice = "Prévia de \u201C" + label + "\u201D \u2014 ainda não aplicada. Confira a prévia na Etapa 3 e toque em \u201CAplicar esta prévia\u201D para confirmar, ou cancele para manter como está.";
+  renderWorkflow(); updateEditorChrome();
+  function finish(baseCanvas) {
+    setTimeout(function () {
+      if (!E || E.card.id !== cardId || E.stylePreview !== pv) return;
+      try {
+        var canvas = document.createElement("canvas");
+        canvas.width = baseCanvas.width; canvas.height = baseCanvas.height;
+        canvas.getContext("2d").drawImage(baseCanvas, 0, 0);
+        recolorMapCanvas(canvas, pv.style);
+        pv.url = canvas.toDataURL("image/jpeg", 0.86);
+      } catch (e) { pv.url = null; pv.error = true; }
+      pv.pending = false;
+      renderWorkflow();
+    }, 30);
+  }
+  function fail() {
+    if (!E || E.card.id !== cardId || E.stylePreview !== pv) return;
+    pv.pending = false; pv.error = true;
+    renderWorkflow();
+  }
+  var baseUrl = E.card.referenceCleanBaseDataUrl;
+  if (baseUrl && !E.baseStale) {
+    var img = new Image();
+    img.onload = function () {
+      if (!E || E.card.id !== cardId || E.stylePreview !== pv) return;
+      var canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+      canvas.getContext("2d").drawImage(img, 0, 0);
+      finish(canvas);
+    };
+    img.onerror = fail;
+    img.src = baseUrl;
+  } else if (E.card.referenceOriginalDataUrl) {
+    var img2 = new Image();
+    img2.onload = function () {
+      setTimeout(function () {
+        if (!E || E.card.id !== cardId || E.stylePreview !== pv) return;
+        try {
+          var source = document.createElement("canvas");
+          source.width = img2.naturalWidth; source.height = img2.naturalHeight;
+          source.getContext("2d").drawImage(img2, 0, 0);
+          var intensity = E.data.workflow ? (E.data.workflow.intensity || 65) : 65;
+          var cleaned = cleanMapCanvas(source, intensity / 100);
+          if (E.brushMask) eraseMaskOnCanvas(cleaned, E.brushMask);
+          E.card.referenceCleanBaseDataUrl = cleaned.toDataURL("image/jpeg", 0.86);
+          E.baseStale = false;
+          saveLibrary(true);
+          finish(cleaned);
+        } catch (e) { fail(); }
+      }, 30);
+    };
+    img2.onerror = fail;
+    img2.src = E.card.referenceOriginalDataUrl;
+  } else {
+    pv.pending = false;
+    renderWorkflow();
+  }
 }
 
 function intensityName(value) {
@@ -4918,6 +5075,14 @@ function cloneCanvas(source) {
 }
 function setCleanUrls(dataUrl) {
   E.card.referenceCleanDataUrl = dataUrl;
+  if (E.data.workflow && E.data.workflow.style) {
+    /* Retoque sobre o mapa já estilizado: o mapa guardado é refeito a
+       partir do print quando a estilização for desfeita. */
+    E.baseStale = true;
+  } else {
+    E.card.referenceCleanBaseDataUrl = dataUrl;
+    E.baseStale = false;
+  }
   if (!E.data.workflow || E.data.workflow.mode !== "original") {
     E.card.referenceDataUrl = dataUrl;
   }
@@ -4995,33 +5160,10 @@ function renderWorkflow() {
   var wf = E.data.workflow;
   var stage = wf ? wf.stage : 0;
   var hasRef = Boolean(E.card.referenceDataUrl);
-  /* Etapa 3 com print: o preset modelo entra por padrão ao chegar
-     nela; estilo salvo pela recoloração antiga (mapa lavado, sem
-     quarteirões laranja) é refeito uma vez a partir do print
-     original, já com a segmentação nova. */
-  if (stage >= 3 && E.card.referenceOriginalDataUrl && !E.cleaning && !E.styleAutoChecked) {
-    var curStyle = wf && wf.style;
-    if (!curStyle || curStyle.v !== 2) {
-      E.styleAutoChecked = true;
-      var autoCardId = E.card.id;
-      setTimeout(function () {
-        if (!E || E.card.id !== autoCardId || E.cleaning) return;
-        var st = E.data.workflow && E.data.workflow.style;
-        if (!st) {
-          var p = STYLE_PRESETS[0];
-          applyStyleToCard({ bg: p.bg, area: p.area, road: p.road, water: p.water,
-            park: p.park, highway: p.highway, labelsOff: false });
-          E.notice = "Etapa 3: preset “Modelo verde e laranja” aplicado ao mapa limpo. Troque o preset ou as cores se quiser outro visual.";
-          updateEditorChrome();
-        } else if (st.v !== 2) {
-          applyStyleToCard(clone(st));
-        }
-      }, 0);
-    } else {
-      E.styleAutoChecked = true;
-    }
-  }
-  var names = ["Limpeza do mapa", "Pontos de referência", "Estilização e cores"];
+  /* Etapa 3 é opcional: entrar nela não aplica cor nenhuma. O mapa
+     continua como está (limpo nas cores originais, ou com o estilo já
+     confirmado antes) até a pessoa ver uma prévia e confirmar. */
+  var names = ["Limpeza do mapa", "Pontos de referência", "Estilização e cores (opcional)"];
   var html = '<section class="panel" aria-label="Processo em 3 etapas a partir do print do Maps" style="margin-top:0.75rem">' +
     '<h2 class="small" style="margin:0">Print do Maps em 3 etapas</h2>' +
     '<ol class="wf-steps">';
@@ -5039,7 +5181,8 @@ function renderWorkflow() {
       "deixa no mapa <strong>somente o desenho visual e as cores</strong> — vias, quarteirões, verde e rios — " +
       "sem nenhuma escrita, pin, ponto de referência, ícone, legenda, botão do Maps ou demarcação vermelha à mão. Você confere o antes/depois, ajusta a intensidade, " +
       "retoca com o pincel apagar se sobrar algo e aprova. Na <strong>Etapa 2</strong> você adiciona, move, renomeia e remove " +
-      "os seus pontos de referência sobre o mapa limpo. Na <strong>Etapa 3</strong>, estiliza as cores.</p>" +
+      "os seus pontos de referência sobre o mapa limpo — e, se já estiver bom, conclui ali mesmo, <strong>sem estilizar</strong>, " +
+      "nas cores originais. A <strong>Etapa 3</strong> é opcional, só para quem quiser mudar as cores, com prévia antes de aplicar.</p>" +
       '<input type="file" id="wf-file" accept="image/jpeg,image/png,image/webp" class="hidden" aria-label="Enviar print do Google Maps para a Etapa 1" />' +
       '<div class="row" style="margin-top:0.6rem">' +
       '<button type="button" class="btn btn-primary" id="wf-upload">Enviar print do Maps e limpar (Etapa 1)</button>' +
@@ -5165,32 +5308,68 @@ function renderWorkflow() {
       '<button type="button" class="chip" data-wf-tool="road">Via</button>' +
       '<button type="button" class="chip" data-wf-tool="area">Área</button></div>' +
       '<div class="row" style="margin-top:0.75rem">' +
-      '<button type="button" class="btn btn-primary" id="wf-finish-2">Concluir Etapa 2</button>' +
+      '<button type="button" class="btn btn-primary btn-big" id="wf-finish-no-style">Concluir sem estilizar</button>' +
+      '<button type="button" class="btn btn-accent-outline" id="wf-finish-2">Etapa 3 (opcional): estilizar cores</button>' +
       '<button type="button" class="btn btn-outline" id="wf-back-1">Voltar à Etapa 1 (refazer limpeza)</button></div>' +
-      '<p class="tiny dim" style="margin:0.5rem 0 0">Voltar não apaga os pontos nem o desenho já feito.</p>';
+      '<p class="tiny dim" style="margin:0.5rem 0 0"><strong>Concluir sem estilizar</strong> termina aqui, mantendo o mapa limpo ' +
+      "nas cores originais. A Etapa 3 é opcional e não aplica cor forte automaticamente: você vê a prévia e só confirma se quiser. " +
+      "Voltar não apaga os pontos nem o desenho já feito.</p>";
   } else if (stage === 3) {
-    html += '<p class="small" style="margin:0.6rem 0 0"><strong>Etapa 3 — Estilização e cores.</strong> ' +
-      "O preset <strong>Modelo verde e laranja</strong> entra por padrão: fundo verde-claro, quarteirões em laranja vivo, " +
+    var appliedStyle = wf && wf.style ? wf.style : null;
+    var preview = E.stylePreview || null;
+    var customBg = preview && preview.style.bg ? preview.style.bg : E.data.bg;
+    var customArea = preview && preview.style.area ? preview.style.area : E.data.areaColor;
+    var customRoad = preview && preview.style.road ? preview.style.road : (E.data.roadColor || "#111111");
+    html += '<p class="small" style="margin:0.6rem 0 0"><strong>Etapa 3 — Estilização e cores (opcional).</strong> ' +
+      "Nada é aplicado ao entrar aqui: o mapa continua " +
+      (appliedStyle ? "com o estilo já confirmado antes" : "limpo, nas cores originais") +
+      ". Se já estiver bom, conclua sem estilizar. Para mudar, toque em um preset, ajuste uma cor ou cole o JSON do Styling Wizard " +
+      "para ver a <strong>prévia</strong> — ela só entra no cartão se você confirmar em “Aplicar esta prévia”. " +
+      "O preset <strong>Modelo verde e laranja</strong> deixa fundo verde-claro, quarteirões em laranja vivo, " +
       "ruas finas pretas, rodovia larga cinza-azulada com borda preta e rio azul, segmentando o mapa limpo sem inventar ruas. " +
-      "Troque por outro preset no espírito do Styling Wizard do Google Maps, ajuste as cores ou cole o JSON de estilo exportado de lá. " +
-      "O estilo vale para o cartão e recolore o mapa limpo por baixo. " +
-      "Não precisa de chave da Google Maps API nem de custo: a chave só seria necessária para o mapa interativo do Google, que aqui não é usado. " +
-      "A escolha aparece no cartão na hora; confirme em “Aplicar e concluir”." +
-      (E.cleaning ? " <strong>Aplicando o estilo ao mapa limpo…</strong>" : "") + "</p>" +
-      '<div class="row" style="margin-top:0.6rem" role="group" aria-label="Paletas de cores">';
+      "Não precisa de chave da Google Maps API nem de custo: a chave só seria necessária para o mapa interativo do Google, que aqui não é usado." +
+      (E.cleaning ? " <strong>Refazendo o mapa limpo…</strong>" : "") + "</p>" +
+      '<p class="small" style="margin:0.5rem 0 0" role="status">' +
+      (appliedStyle
+        ? "Estilo aplicado atualmente. Para voltar ao mapa limpo nas cores originais, toque em “Desfazer estilização”."
+        : "Sem estilização: cores originais do mapa limpo.") + "</p>" +
+      '<div class="row" style="margin-top:0.6rem" role="group" aria-label="Paletas de cores">' +
+      '<button type="button" class="chip" id="wf-no-style" aria-pressed="' + (!appliedStyle && !preview) + '"' +
+      (E.cleaning ? " disabled" : "") + ">Manter cores originais / sem estilizar</button>";
     STYLE_PRESETS.forEach(function (preset, i) {
-      var activePreset = E.data.bg === preset.bg && E.data.areaColor === preset.area;
+      var activePreset = preview
+        ? preview.presetIndex === i
+        : Boolean(appliedStyle) && E.data.bg === preset.bg && E.data.areaColor === preset.area;
       html += '<button type="button" class="chip" data-wf-preset="' + i + '" aria-pressed="' + activePreset + '"' +
         (E.cleaning ? " disabled" : "") + ">" +
         '<span aria-hidden="true" style="display:inline-block;width:0.9rem;height:0.9rem;border-radius:0.25rem;vertical-align:-0.15rem;' +
         "background:linear-gradient(135deg," + preset.bg + " 50%," + preset.area + ' 50%);outline:1px solid rgba(0,0,0,0.3)"></span> ' +
         esc(preset.name) + "</button>";
     });
-    html += "</div>" +
-      '<div class="row" style="margin-top:0.6rem;gap:1rem">' +
-      '<label class="row small">Fundo personalizado <input type="color" class="color-input" id="wf-bg-color" aria-label="Cor personalizada do fundo" value="' + esc(E.data.bg) + '" /></label>' +
-      '<label class="row small">Quarteirões <input type="color" class="color-input" id="wf-area-color" aria-label="Cor personalizada dos quarteirões" value="' + esc(E.data.areaColor) + '" /></label>' +
-      '<label class="row small">Vias <input type="color" class="color-input" id="wf-road-color" aria-label="Cor personalizada das vias" value="' + esc(E.data.roadColor || "#111111") + '" /></label></div>' +
+    html += "</div>";
+    if (preview) {
+      html += '<div class="wf-style-preview" role="group" aria-label="Prévia do estilo, ainda não aplicada">' +
+        '<p class="small" style="margin:0"><strong>Prévia: ' + esc(preview.label) + "</strong> — ainda não aplicada. " +
+        "O cartão continua como está; confirme só se a prévia estiver boa.</p>" +
+        (preview.pending
+          ? '<p class="small dim" style="margin:0.5rem 0 0">Gerando a prévia sobre o mapa limpo…</p>'
+          : preview.url
+            ? '<img src="' + esc(preview.url) + '" alt="Prévia do mapa com o estilo ' + esc(preview.label) + ', ainda não aplicada ao cartão" />'
+            : '<p class="small dim" style="margin:0.5rem 0 0">' +
+              (preview.error
+                ? "Não foi possível gerar a prévia do mapa; a confirmação aplica as cores do cartão "
+                : "Sem print para pré-visualizar: a confirmação aplica só as cores do cartão ") +
+              "(fundo " + esc(preview.style.bg || customBg) + ", quarteirões " + esc(preview.style.area || customArea) + ").</p>") +
+        '<div class="row" style="margin-top:0.6rem">' +
+        '<button type="button" class="btn btn-primary" id="wf-preview-apply"' + (preview.pending || E.cleaning ? " disabled" : "") +
+        ">Aplicar esta prévia</button>" +
+        '<button type="button" class="btn btn-outline" id="wf-preview-cancel">Cancelar prévia</button></div></div>';
+    }
+    html += '<div class="row" style="margin-top:0.6rem;gap:1rem">' +
+      '<label class="row small">Fundo personalizado <input type="color" class="color-input" id="wf-bg-color" aria-label="Cor personalizada do fundo" value="' + esc(customBg) + '" /></label>' +
+      '<label class="row small">Quarteirões <input type="color" class="color-input" id="wf-area-color" aria-label="Cor personalizada dos quarteirões" value="' + esc(customArea) + '" /></label>' +
+      '<label class="row small">Vias <input type="color" class="color-input" id="wf-road-color" aria-label="Cor personalizada das vias" value="' + esc(customRoad) + '" /></label></div>' +
+      '<p class="tiny dim" style="margin:0.4rem 0 0">Mudar uma cor gera uma prévia; nada é aplicado até você confirmar.</p>' +
       '<div style="margin-top:0.9rem;border-top:1px solid var(--border);padding-top:0.75rem">' +
       '<p class="small" style="font-weight:600;margin:0">Styling Wizard do Google Maps</p>' +
       '<p class="small dim" style="margin:0.4rem 0 0">Monte o estilo lá, exporte o JSON e cole aqui: o aplicativo traduz as regras principais ' +
@@ -5200,19 +5379,33 @@ function renderWorkflow() {
       '<label class="field" style="margin-top:0.6rem">JSON de estilo do Styling Wizard' +
       '<textarea id="wf-wizard-json" aria-label="Colar JSON de estilo exportado do Styling Wizard" rows="4" placeholder=\'[{"featureType":"water","elementType":"geometry","stylers":[{"color":"#aad3df"}]}]\'></textarea></label>' +
       '<div class="row" style="margin-top:0.6rem"><button type="button" class="btn btn-primary" id="wf-wizard-apply"' +
-      (E.cleaning ? " disabled" : "") + ">Aplicar JSON de estilo</button></div></div>" +
+      (E.cleaning ? " disabled" : "") + ">Pré-visualizar JSON de estilo</button></div></div>" +
       '<div class="row" style="margin-top:0.75rem">' +
-      '<button type="button" class="btn btn-primary" id="wf-apply-3"' + (E.cleaning ? " disabled" : "") +
-      ">Aplicar e concluir</button>" +
+      '<button type="button" class="btn btn-primary btn-big" id="wf-apply-3"' +
+      (E.cleaning || (preview && preview.pending) ? " disabled" : "") + ">" +
+      (preview ? "Confirmar prévia e concluir"
+        : appliedStyle ? "Concluir com este estilo" : "Concluir sem estilizar") + "</button>" +
+      (appliedStyle
+        ? '<button type="button" class="btn btn-accent-outline" id="wf-undo-style"' + (E.cleaning ? " disabled" : "") +
+          ">Desfazer estilização (voltar ao mapa limpo)</button>"
+        : "") +
       '<button type="button" class="btn btn-outline" id="wf-back-2">Voltar à Etapa 2</button></div>';
   } else {
+    var doneStyled = Boolean(wf && wf.style);
     html += '<p class="small" style="margin:0.6rem 0 0"><strong>Processo concluído.</strong> ' +
-      "Mapa limpo aprovado, pontos de referência inseridos e cores aplicadas: quarteirões na cor da área, ruas pretas e rodovia com borda preta. " +
+      (doneStyled
+        ? "Mapa limpo aprovado, pontos de referência inseridos e estilo de cores aplicado (confirmado por você na prévia). "
+        : "Mapa limpo aprovado e pontos de referência inseridos, sem estilização: o mapa ficou nas cores originais. ") +
       "Você pode rever qualquer etapa sem perder o desenho, baixar a imagem do cartão ou a folha A4 abaixo.</p>" +
       '<div class="row" style="margin-top:0.6rem">' +
       '<button type="button" class="btn btn-outline" id="wf-review-1">Rever Etapa 1</button>' +
       '<button type="button" class="btn btn-outline" id="wf-review-2">Rever Etapa 2</button>' +
-      '<button type="button" class="btn btn-outline" id="wf-review-3">Rever Etapa 3</button></div>';
+      '<button type="button" class="btn btn-outline" id="wf-review-3">Rever Etapa 3 (opcional)</button>' +
+      (doneStyled
+        ? '<button type="button" class="btn btn-accent-outline" id="wf-undo-style-done"' + (E.cleaning ? " disabled" : "") +
+          ">Desfazer estilização (voltar ao mapa limpo)</button>"
+        : "") +
+      "</div>";
   }
   html += "</section>";
   box.innerHTML = html;
@@ -5468,36 +5661,80 @@ function renderWorkflow() {
     E.shapesOpen = true;
     renderTools(); updateEditorChrome();
   });
+  var finishNoStyle = $("#wf-finish-no-style");
+  if (finishNoStyle) finishNoStyle.addEventListener("click", function () {
+    /* Conclui direto da Etapa 2: se uma estilização anterior estiver
+       aplicada, ela é desfeita e o mapa limpo guardado volta. */
+    if ((E.data.workflow && E.data.workflow.style) || E.stylePreview) restoreOriginalColors();
+    setWorkflowStage(4, { noStyle: true });
+    E.notice = "Concluído sem estilizar: o mapa limpo ficou nas cores originais, do jeito que você aprovou.";
+    updateEditorChrome();
+  });
   var finish2 = $("#wf-finish-2");
   if (finish2) finish2.addEventListener("click", function () {
     setWorkflowStage(3);
-    E.notice = "Etapa 2 concluída. Etapa 3: escolha a paleta de cores.";
+    E.notice = "Etapa 3 (opcional): nada foi aplicado ao entrar. Veja a prévia de um preset e confirme só se quiser mudar as cores — ou conclua sem estilizar.";
     updateEditorChrome();
   });
   var back1 = $("#wf-back-1");
-  if (back1) back1.addEventListener("click", function () { setWorkflowStage(1); });
+  if (back1) back1.addEventListener("click", function () { E.stylePreview = null; setWorkflowStage(1); });
   var back2 = $("#wf-back-2");
-  if (back2) back2.addEventListener("click", function () { setWorkflowStage(2); });
+  if (back2) back2.addEventListener("click", function () { E.stylePreview = null; setWorkflowStage(2); });
+
+  function undoStyleNotice() {
+    E.notice = "Estilização desfeita: o mapa voltou ao mapa limpo guardado, nas cores originais, e o cartão às cores de antes do estilo.";
+    updateEditorChrome();
+  }
+  var noStyleBtn = $("#wf-no-style");
+  if (noStyleBtn) noStyleBtn.addEventListener("click", function () {
+    var hadStyle = Boolean(E.data.workflow && E.data.workflow.style);
+    restoreOriginalColors();
+    if (hadStyle) undoStyleNotice();
+    else {
+      E.notice = "Cores originais mantidas: nenhuma estilização aplicada. Toque em “Concluir sem estilizar” para terminar assim.";
+      updateEditorChrome();
+    }
+  });
+  ["#wf-undo-style", "#wf-undo-style-done"].forEach(function (sel) {
+    var btn = $(sel);
+    if (btn) btn.addEventListener("click", function () {
+      restoreOriginalColors();
+      undoStyleNotice();
+    });
+  });
+  var previewApply = $("#wf-preview-apply");
+  if (previewApply) previewApply.addEventListener("click", function () {
+    var pv = E.stylePreview;
+    if (!pv || pv.pending) return;
+    applyStyleToCard(pv.style, pv.url);
+    E.notice = pv.style.labelsOff
+      ? "Prévia confirmada: estilo “" + pv.label + "” aplicado, com os pontos de referência ocultos (religue em “Cartão: localidade, número e cores” se quiser). Para voltar, use “Desfazer estilização”."
+      : "Prévia confirmada: estilo “" + pv.label + "” aplicado ao cartão e ao mapa. Para voltar ao mapa limpo original, use “Desfazer estilização”.";
+    updateEditorChrome();
+  });
+  var previewCancel = $("#wf-preview-cancel");
+  if (previewCancel) previewCancel.addEventListener("click", function () {
+    E.stylePreview = null;
+    E.notice = "Prévia cancelada: nada foi aplicado, o mapa continua como estava.";
+    renderWorkflow(); updateEditorChrome(); updateSvg();
+  });
 
   $all("[data-wf-preset]", box).forEach(function (btn) {
     btn.addEventListener("click", function () {
-      var preset = STYLE_PRESETS[Number(btn.getAttribute("data-wf-preset"))];
-      applyStyleToCard({
+      var index = Number(btn.getAttribute("data-wf-preset"));
+      var preset = STYLE_PRESETS[index];
+      previewStyle({
         bg: preset.bg, area: preset.area, road: preset.road,
         water: preset.water, park: preset.park, highway: preset.highway,
         labelsOff: Boolean(preset.labelsOff)
-      });
-      E.notice = preset.labelsOff
-        ? "Estilo “" + preset.name + "” aplicado: pontos de referência ocultos (religue em “Cartão: localidade, número e cores” se quiser)."
-        : "Estilo “" + preset.name + "” aplicado ao cartão e ao mapa limpo.";
-      updateEditorChrome();
+      }, preset.name, index);
     });
   });
   var wizardApply = $("#wf-wizard-apply");
   if (wizardApply) wizardApply.addEventListener("click", function () {
     var text = $("#wf-wizard-json").value.trim();
     if (!text) {
-      E.notice = "Cole o JSON de estilo exportado do Styling Wizard e toque em aplicar.";
+      E.notice = "Cole o JSON de estilo exportado do Styling Wizard e toque em pré-visualizar.";
       updateEditorChrome();
       return;
     }
@@ -5507,67 +5744,67 @@ function renderWorkflow() {
       if (!style.area) style.area = E.data.areaColor;
       if (!style.bg) style.bg = E.data.bg;
       if (!style.road) style.road = E.data.roadColor || "#111111";
-      applyStyleToCard(style);
-      E.notice = "JSON do Styling Wizard aplicado: " + parsed.notes.join("; ") +
-        (parsed.ignored ? ". " + parsed.ignored + " regra(s) sem equivalente no cartão foram ignoradas." : ".");
+      previewStyle(style, "JSON do Styling Wizard");
+      E.notice = "Prévia do JSON do Styling Wizard (" + parsed.notes.join("; ") +
+        (parsed.ignored ? "; " + parsed.ignored + " regra(s) sem equivalente no cartão foram ignoradas" : "") +
+        ") — ainda não aplicada. Confirme em “Aplicar esta prévia” só se estiver boa.";
     } catch (e) {
       E.notice = "Esse JSON não foi reconhecido. Copie o JSON completo exportado do Styling Wizard (começando com [ ) e cole de novo.";
     }
     updateEditorChrome();
   });
-  function customStyleColor(key, value) {
-    var next = clone(E.data);
-    next.workflow = next.workflow || { stage: 3, intensity: 65, mode: "clean" };
-    var base = next.workflow.style || {};
-    var p = STYLE_PRESETS[0];
-    next.workflow.style = {
-      bg: base.bg || next.bg || p.bg, area: base.area || next.areaColor || p.area,
-      road: base.road || next.roadColor || p.road, water: base.water || p.water,
-      park: base.park || p.park, highway: base.highway || p.highway,
-      labelsOff: Boolean(base.labelsOff), v: 2
+  function customStylePreview(key, value) {
+    var base = (E.stylePreview && E.stylePreview.style) ||
+      (E.data.workflow && E.data.workflow.style) || {};
+    var p0 = STYLE_PRESETS[0];
+    var style = {
+      bg: base.bg || E.data.bg || p0.bg, area: base.area || E.data.areaColor || p0.area,
+      road: base.road || E.data.roadColor || p0.road, water: base.water || p0.water,
+      park: base.park || p0.park, highway: base.highway || p0.highway,
+      labelsOff: Boolean(base.labelsOff)
     };
-    next.workflow.style[key] = value;
-    commitData(next);
-    if (E.card.referenceOriginalDataUrl) processReferenceCleaning();
-    renderWorkflow(); updateSvg();
+    style[key] = value;
+    previewStyle(style, "cores personalizadas");
   }
   var wfBg = $("#wf-bg-color");
-  if (wfBg) {
-    wfBg.addEventListener("input", function () {
-      var next = clone(E.data); next.bg = wfBg.value; next.showRefs = true;
-      setDataWithHistory(next, "wfBg"); updateSvg();
-    });
-    wfBg.addEventListener("change", function () { customStyleColor("bg", wfBg.value); });
-  }
+  if (wfBg) wfBg.addEventListener("change", function () { customStylePreview("bg", wfBg.value); });
   var wfArea = $("#wf-area-color");
-  if (wfArea) {
-    wfArea.addEventListener("input", function () {
-      var next = clone(E.data); next.areaColor = wfArea.value; next.showRefs = true;
-      setDataWithHistory(next, "wfArea"); updateSvg();
-    });
-    wfArea.addEventListener("change", function () { customStyleColor("area", wfArea.value); });
-  }
+  if (wfArea) wfArea.addEventListener("change", function () { customStylePreview("area", wfArea.value); });
   var wfRoad = $("#wf-road-color");
-  if (wfRoad) {
-    wfRoad.addEventListener("input", function () {
-      var next = clone(E.data); next.roadColor = wfRoad.value;
-      setDataWithHistory(next, "wfRoad"); updateSvg();
-    });
-    wfRoad.addEventListener("change", function () { customStyleColor("road", wfRoad.value); });
-  }
+  if (wfRoad) wfRoad.addEventListener("change", function () { customStylePreview("road", wfRoad.value); });
   var apply3 = $("#wf-apply-3");
   if (apply3) apply3.addEventListener("click", function () {
-    var next = clone(E.data);
-    next.workflow = next.workflow || { stage: 3, intensity: 65, mode: "clean" };
-    if (!(next.workflow.style && next.workflow.style.labelsOff)) next.showRefs = true;
-    next.workflow.stage = 4;
-    commitData(next);
-    E.notice = "Etapa 3 aplicada: paleta e cor das vias definidas no cartão e no mapa limpo. Processo concluído.";
-    renderWorkflow(); renderSettingsPanel(); updateEditorChrome(); updateSvg();
+    var pv = E.stylePreview;
+    if (pv && pv.pending) return;
+    if (pv) {
+      applyStyleToCard(pv.style, pv.url);
+      setWorkflowStage(4);
+      E.notice = "Prévia confirmada e processo concluído: estilo “" + pv.label + "” aplicado. Para voltar ao mapa limpo original, rever a Etapa 3 e desfazer a estilização.";
+    } else {
+      var styled = Boolean(E.data.workflow && E.data.workflow.style);
+      var next = clone(E.data);
+      next.workflow = next.workflow || { stage: 3, intensity: 65, mode: "clean" };
+      if (!(next.workflow.style && next.workflow.style.labelsOff)) next.showRefs = true;
+      if (!styled) next.workflow.noStyle = true;
+      next.workflow.stage = 4;
+      commitData(next);
+      E.notice = styled
+        ? "Processo concluído com o estilo aplicado. Para voltar ao mapa limpo original, rever a Etapa 3 e desfazer a estilização."
+        : "Concluído sem estilizar: o mapa limpo ficou nas cores originais.";
+      renderWorkflow(); renderSettingsPanel(); updateSvg();
+    }
+    updateEditorChrome();
   });
   [["#wf-review-1", 1], ["#wf-review-2", 2], ["#wf-review-3", 3]].forEach(function (pair) {
     var btn = $(pair[0]);
-    if (btn) btn.addEventListener("click", function () { setWorkflowStage(pair[1]); });
+    if (btn) btn.addEventListener("click", function () {
+      E.stylePreview = null;
+      setWorkflowStage(pair[1]);
+      if (pair[1] === 3) {
+        E.notice = "Etapa 3 (opcional): nada foi aplicado ao entrar. Veja uma prévia e confirme só se quiser mudar as cores.";
+        updateEditorChrome();
+      }
+    });
   });
 }
 
@@ -5607,6 +5844,8 @@ function renderRefPanel() {
     E.card.referenceDataUrl = null;
     E.card.referenceOriginalDataUrl = null;
     E.card.referenceCleanDataUrl = null;
+    E.card.referenceCleanBaseDataUrl = null;
+    E.stylePreview = null; E.baseStale = false;
     resetBrushState();
     E.cleanSize = null;
     var next = clone(E.data);
@@ -5664,6 +5903,8 @@ function uploadReference(file) {
     E.card.referenceDataUrl = dataUrl;
     E.card.referenceOriginalDataUrl = dataUrl;
     E.card.referenceCleanDataUrl = null;
+    E.card.referenceCleanBaseDataUrl = null;
+    E.stylePreview = null; E.baseStale = false;
     resetBrushState();
     E.cleanSize = null;
     var mapH = H - HEADER_H;
