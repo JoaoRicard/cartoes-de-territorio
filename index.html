@@ -1551,1000 +1551,1419 @@ function renderSelectedPanel() {
    pin, ponto de referência, ícone ou legenda. É a regra pedida ao
    Gemini/Nano Banana ("remova as escritas, pins e ícones de
    referência e onde houve a remoção, mantenha o fundo usando
-   recursos de preenchimento"), feita no aparelho, sem rede:
-   1) Paleta dominante do mapa: as cores que cobrem a maior parte do
-      print e as cores das estruturas longas/finas (rodovia, rio,
-      vias, demarcação). Cor de letra/pin/ícone fica fora da paleta.
-   2) Componentes conectados de cor fora da paleta, compactos e com
-      cor de escrita/pin/ícone (escura, saturada ou halo branco) são
-      removidos; estruturas longas/finas são preservadas. Cascata por
-      vizinhança remove sombra, franja anti-alias, halo fundido com
-      via branca e disco de pin da cor da rodovia.
-   3) A máscara dilata e cresce sobre halo/franja sem entrar nas
-      estruturas, e o preenchimento usa SÓ cores do desenho: cor de
-      estrutura propaga mais barato e reconecta via/rio sob a escrita,
-      fundo/quarteirão preenche o resto — sem fantasma branco do halo.
-      Faixa longa coberta pelo nome sobre ela (rodovia clara nas
-      pontas, por exemplo) é reconstruída na cor e largura do trecho
-      visível, seguindo sua direção até a borda ou até reaparecer.
-   4) Fundo dominante chapado e segunda passada para restos fracos.
-   Intensidade Leve/Normal/Forte muda limiares, tamanhos e passadas. */
+   recursos de preenchimento"), feita no aparelho, sem rede.
+   Mesmo núcleo de limpeza do aplicativo interno (mapClean), para as
+   duas versões limparem igual: paleta/fundo dominante, estruturas
+   longas protegidas (via clara cinza-lilás reconhecida e reconstruída
+   sob o nome até as duas bordas, ponta a ponta), disco/ponta/halo/
+   sombra do pin removidos sem alargar a rodovia, preenchimento por
+   difusão e religação dos trechos de via/rio separados pelo nome.
+   A análise roda com o print AMPLIADO (ver cleanMapCanvas): print
+   pequeno é ampliado antes de decidir paleta, componentes e
+   reconstrução, para a via fina/clara não fragmentar nas pontas;
+   print muito grande é contido em 1800px no lado maior. */
 
-function compIsStructure(c, s, w, h, n) {
-  var cw = c.maxX - c.minX + 1, ch = c.maxY - c.minY + 1;
-  var maxDim = Math.max(cw, ch);
-  var thickness = c.area / maxDim;
-  var fill = c.area / (cw * ch);
-  var haloLike = c.mn >= 238 && c.sat <= 0.08;
-  if (c.area >= 0.025 * n) return true;               /* região grande do desenho */
-  if (haloLike) return false;                          /* halo/plaquinha nunca é estrutura */
-  if (c.lum > 240 && c.sat < 0.12) return false;       /* franja pálida do halo */
-  var maxWH = Math.max(w, h);
-  if (maxDim >= 0.5 * maxWH && thickness <= 36 * s) return true;  /* atravessa o mapa */
-  var darkInk = c.lum < 105 && c.sat < 0.35;           /* tinta de letra não vira linha */
-  if (darkInk) return false;
-  if (maxDim >= 90 * s && thickness <= 30 * s && fill <= 0.38) return true; /* trecho de via/rio */
-  /* Faixa reta e contínua (rodovia clara na horizontal, por exemplo):
-     preenche a caixa, mas é longa e alongada — também é estrutura. */
-  if (maxDim >= 90 * s && maxDim / Math.min(cw, ch) >= 6 &&
-      thickness <= 30 * s && c.sat < 0.45) return true;
-  if (maxDim >= 26 * s && thickness <= 5.5 * s && fill <= 0.5 && c.sat < 0.45) return true; /* linha fina */
-  return false;
-}
-
-function analyzeMap(px, w, h, maxPairArea) {
-  var n = w * h, i, x, y;
-  var binId = new Int32Array(n);
-  var binMap = new Int32Array(4096).fill(-1);
-  var bins = [];
-  for (i = 0; i < n; i += 1) {
-    var r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
-    var key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
-    var bi = binMap[key];
-    if (bi === -1) {
-      bi = bins.length;
-      binMap[key] = bi;
-      bins.push({ count: 0, sr: 0, sg: 0, sb: 0, maxComp: 0, hasStruct: false });
-    }
-    binId[i] = bi;
-    var bin = bins[bi];
-    bin.count += 1; bin.sr += r; bin.sg += g; bin.sb += b;
-  }
-  /* Componentes conectados de mesma cor quantizada (8 vizinhos). */
-  var compId = new Int32Array(n).fill(-1);
-  var comps = [];
-  var stack = new Int32Array(n);
-  for (var start = 0; start < n; start += 1) {
-    if (compId[start] !== -1) continue;
-    var cid = comps.length;
-    var target = binId[start];
-    var sp = 0;
-    stack[sp] = start; sp += 1; compId[start] = cid;
-    var area = 0, minX = w, maxX = 0, minY = h, maxY = 0, sr = 0, sg = 0, sb = 0;
+var CLEAN_PARAMS = {
+  1: { maxDim: 64, maxArea: 2600, dilate: 2, halo: 4, whiteH: 58, whiteArea: 3200, satThresh: 72, darkLum: 162 },
+  2: { maxDim: 94, maxArea: 5400, dilate: 2, halo: 5, whiteH: 86, whiteArea: 6500, satThresh: 56, darkLum: 176 },
+  3: { maxDim: 126, maxArea: 9200, dilate: 3, halo: 7, whiteH: 112, whiteArea: 1e4, satThresh: 46, darkLum: 188 }
+};
+function labelComponents(mask, w, h, eightWay) {
+  const labels = new Int32Array(w * h).fill(-1);
+  const stack = new Int32Array(w * h);
+  const areas = [];
+  const minXs = [];
+  const maxXs = [];
+  const minYs = [];
+  const maxYs = [];
+  const borders = [];
+  const dirs = eightWay ? [
+    [-1, -1],
+    [0, -1],
+    [1, -1],
+    [-1, 0],
+    [1, 0],
+    [-1, 1],
+    [0, 1],
+    [1, 1]
+  ] : [
+    [0, -1],
+    [-1, 0],
+    [1, 0],
+    [0, 1]
+  ];
+  for (let start = 0;start < w * h; start += 1) {
+    if (!mask[start] || labels[start] !== -1)
+      continue;
+    const id = areas.length;
+    let area = 0;
+    let minX = w;
+    let maxX = 0;
+    let minY = h;
+    let maxY = 0;
+    let border = 0;
+    let sp = 0;
+    stack[sp] = start;
+    sp += 1;
+    labels[start] = id;
     while (sp > 0) {
       sp -= 1;
-      var idx = stack[sp];
+      const idx = stack[sp] ?? 0;
+      const x = idx % w;
+      const y = idx / w | 0;
       area += 1;
-      sr += px[idx * 4]; sg += px[idx * 4 + 1]; sb += px[idx * 4 + 2];
-      x = idx % w; y = (idx / w) | 0;
-      if (x < minX) minX = x; if (x > maxX) maxX = x;
-      if (y < minY) minY = y; if (y > maxY) maxY = y;
-      var xl = x > 0, xr = x < w - 1, yu = y > 0, yd = y < h - 1;
-      if (xl && compId[idx - 1] === -1 && binId[idx - 1] === target) {
-        compId[idx - 1] = cid; stack[sp] = idx - 1; sp += 1;
-      }
-      if (xr && compId[idx + 1] === -1 && binId[idx + 1] === target) {
-        compId[idx + 1] = cid; stack[sp] = idx + 1; sp += 1;
-      }
-      if (yu && compId[idx - w] === -1 && binId[idx - w] === target) {
-        compId[idx - w] = cid; stack[sp] = idx - w; sp += 1;
-      }
-      if (yd && compId[idx + w] === -1 && binId[idx + w] === target) {
-        compId[idx + w] = cid; stack[sp] = idx + w; sp += 1;
-      }
-      if (xl && yu && compId[idx - w - 1] === -1 && binId[idx - w - 1] === target) {
-        compId[idx - w - 1] = cid; stack[sp] = idx - w - 1; sp += 1;
-      }
-      if (xr && yu && compId[idx - w + 1] === -1 && binId[idx - w + 1] === target) {
-        compId[idx - w + 1] = cid; stack[sp] = idx - w + 1; sp += 1;
-      }
-      if (xl && yd && compId[idx + w - 1] === -1 && binId[idx + w - 1] === target) {
-        compId[idx + w - 1] = cid; stack[sp] = idx + w - 1; sp += 1;
-      }
-      if (xr && yd && compId[idx + w + 1] === -1 && binId[idx + w + 1] === target) {
-        compId[idx + w + 1] = cid; stack[sp] = idx + w + 1; sp += 1;
+      if (x < minX)
+        minX = x;
+      if (x > maxX)
+        maxX = x;
+      if (y < minY)
+        minY = y;
+      if (y > maxY)
+        maxY = y;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1)
+        border = 1;
+      for (const [dx = 0, dy = 0] of dirs) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h)
+          continue;
+        const nIdx = ny * w + nx;
+        if (mask[nIdx] && labels[nIdx] === -1) {
+          labels[nIdx] = id;
+          stack[sp] = nIdx;
+          sp += 1;
+        }
       }
     }
-    var mr = sr / area, mg = sg / area, mb = sb / area;
-    var mx = Math.max(mr, mg, mb), mn = Math.min(mr, mg, mb);
-    comps.push({
-      bin: target, area: area, minX: minX, maxX: maxX, minY: minY, maxY: maxY,
-      r: mr, g: mg, b: mb, mx: mx, mn: mn,
-      lum: 0.299 * mr + 0.587 * mg + 0.114 * mb,
-      sat: mx === 0 ? 0 : (mx - mn) / mx,
-      boundary: 0, removedBoundary: 0, removed: false, structure: false,
-      isPalette: false, distPal: 1e9
+    areas.push(area);
+    minXs.push(minX);
+    maxXs.push(maxX);
+    minYs.push(minY);
+    maxYs.push(maxY);
+    borders.push(border);
+  }
+  return {
+    labels,
+    stats: {
+      count: areas.length,
+      area: Int32Array.from(areas),
+      minX: Int32Array.from(minXs),
+      maxX: Int32Array.from(maxXs),
+      minY: Int32Array.from(minYs),
+      maxY: Int32Array.from(maxYs),
+      touchesBorder: Uint8Array.from(borders)
+    }
+  };
+}
+function compInfo(stats, i) {
+  const minX = stats.minX[i] ?? 0;
+  const maxX = stats.maxX[i] ?? 0;
+  const minY = stats.minY[i] ?? 0;
+  const maxY = stats.maxY[i] ?? 0;
+  const bw = maxX - minX + 1;
+  const bh = maxY - minY + 1;
+  const area = stats.area[i] ?? 0;
+  return {
+    bw,
+    bh,
+    area,
+    fill: area / Math.max(1, bw * bh),
+    minX,
+    maxX,
+    minY,
+    maxY,
+    touchesBorder: Boolean(stats.touchesBorder[i]),
+    maxThick: 0
+  };
+}
+function maskDistance(mask, w, h) {
+  const dist = new Float32Array(w * h);
+  const INF = 1e6;
+  for (let i = 0;i < w * h; i += 1)
+    dist[i] = mask[i] ? INF : 0;
+  for (let y = 0;y < h; y += 1) {
+    for (let x = 0;x < w; x += 1) {
+      const idx = y * w + x;
+      if (!mask[idx])
+        continue;
+      let best = dist[idx] ?? INF;
+      if (x > 0)
+        best = Math.min(best, (dist[idx - 1] ?? INF) + 1);
+      if (y > 0)
+        best = Math.min(best, (dist[idx - w] ?? INF) + 1);
+      if (x > 0 && y > 0)
+        best = Math.min(best, (dist[idx - w - 1] ?? INF) + 1.414);
+      if (x < w - 1 && y > 0)
+        best = Math.min(best, (dist[idx - w + 1] ?? INF) + 1.414);
+      dist[idx] = best;
+    }
+  }
+  for (let y = h - 1;y >= 0; y -= 1) {
+    for (let x = w - 1;x >= 0; x -= 1) {
+      const idx = y * w + x;
+      if (!mask[idx])
+        continue;
+      let best = dist[idx] ?? INF;
+      if (x < w - 1)
+        best = Math.min(best, (dist[idx + 1] ?? INF) + 1);
+      if (y < h - 1)
+        best = Math.min(best, (dist[idx + w] ?? INF) + 1);
+      if (x < w - 1 && y < h - 1)
+        best = Math.min(best, (dist[idx + w + 1] ?? INF) + 1.414);
+      if (x > 0 && y < h - 1)
+        best = Math.min(best, (dist[idx + w - 1] ?? INF) + 1.414);
+      dist[idx] = best;
+    }
+  }
+  return dist;
+}
+function markComponents(mask, w, h, target, accept, eightWay = true, withThick = false) {
+  const { labels, stats } = labelComponents(mask, w, h, eightWay);
+  const thick = withThick ? new Float32Array(stats.count) : null;
+  if (thick) {
+    const dist = maskDistance(mask, w, h);
+    for (let idx = 0;idx < w * h; idx += 1) {
+      const label = labels[idx] ?? -1;
+      if (label >= 0 && (dist[idx] ?? 0) > (thick[label] ?? 0))
+        thick[label] = dist[idx] ?? 0;
+    }
+  }
+  const kill = new Uint8Array(stats.count);
+  const accepted = [];
+  for (let i = 0;i < stats.count; i += 1) {
+    const info = compInfo(stats, i);
+    if (thick)
+      info.maxThick = thick[i] ?? 0;
+    if (accept(info)) {
+      kill[i] = 1;
+      accepted.push(info);
+    }
+  }
+  for (let idx = 0;idx < w * h; idx += 1) {
+    const label = labels[idx] ?? -1;
+    if (label >= 0 && kill[label])
+      target[idx] = 1;
+  }
+  return accepted;
+}
+function fillRect(target, w, h, x0, y0, x1, y1) {
+  const ax = Math.max(0, Math.floor(x0));
+  const ay = Math.max(0, Math.floor(y0));
+  const bx = Math.min(w - 1, Math.ceil(x1));
+  const by = Math.min(h - 1, Math.ceil(y1));
+  for (let y = ay;y <= by; y += 1) {
+    for (let x = ax;x <= bx; x += 1)
+      target[y * w + x] = 1;
+  }
+}
+function dilateProtected(remove, w, h, times, protectedMask) {
+  let current = remove;
+  for (let t = 0;t < times; t += 1) {
+    const next = new Uint8Array(current);
+    for (let y = 0;y < h; y += 1) {
+      for (let x = 0;x < w; x += 1) {
+        if (!current[y * w + x])
+          continue;
+        for (let dy = -1;dy <= 1; dy += 1) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= h)
+            continue;
+          for (let dx = -1;dx <= 1; dx += 1) {
+            const nx = x + dx;
+            if (nx < 0 || nx >= w)
+              continue;
+            const nIdx = ny * w + nx;
+            if (!protectedMask[nIdx])
+              next[nIdx] = 1;
+          }
+        }
+      }
+    }
+    current = next;
+  }
+  return current;
+}
+function expandIntoHalo(data, w, h, remove, protectedMask, haloDist, shadowDist, bgLum) {
+  const dist = new Int16Array(w * h).fill(-1);
+  const queue = new Int32Array(w * h);
+  let head = 0;
+  let tail = 0;
+  for (let idx = 0;idx < w * h; idx += 1) {
+    if (remove[idx]) {
+      dist[idx] = 0;
+      queue[tail] = idx;
+      tail += 1;
+    }
+  }
+  const kindOf = (idx) => {
+    const r = data[idx * 4] ?? 0;
+    const g = data[idx * 4 + 1] ?? 0;
+    const b = data[idx * 4 + 2] ?? 0;
+    const lum = (r + g + b) / 3;
+    const sat = Math.max(r, g, b) - Math.min(r, g, b);
+    if (lum > 234 && sat < 28)
+      return 1;
+    if (lum >= 202 && lum <= 234 && sat < 15)
+      return 1;
+    if (lum > 90 && lum < bgLum - 11 && sat < 34)
+      return 2;
+    if (lum >= 105 && lum < 202 && sat < 20)
+      return 2;
+    if (lum > 120 && lum < bgLum - 5 && sat < 46 && g >= b - 2 && g > r + 8)
+      return 2;
+    return 0;
+  };
+  while (head < tail) {
+    const idx = queue[head] ?? 0;
+    head += 1;
+    const d = dist[idx] ?? 0;
+    if (d >= shadowDist)
+      continue;
+    const x = idx % w;
+    const y = idx / w | 0;
+    const neighbors = [
+      x > 0 ? idx - 1 : -1,
+      x < w - 1 ? idx + 1 : -1,
+      y > 0 ? idx - w : -1,
+      y < h - 1 ? idx + w : -1
+    ];
+    for (const n of neighbors) {
+      if (n < 0 || dist[n] !== -1)
+        continue;
+      const kind = kindOf(n);
+      if (kind === 0)
+        continue;
+      if (kind === 1 && d + 1 > haloDist)
+        continue;
+      if (protectedMask[n]) {
+        const r = data[n * 4] ?? 0;
+        const g = data[n * 4 + 1] ?? 0;
+        const b = data[n * 4 + 2] ?? 0;
+        const lum = (r + g + b) / 3;
+        const sat = Math.max(r, g, b) - Math.min(r, g, b);
+        if (!(lum > 242 && sat < 24))
+          continue;
+      }
+      dist[n] = d + 1;
+      remove[n] = 1;
+      queue[tail] = n;
+      tail += 1;
+    }
+  }
+}
+function markThickDiscs(data, ink, w, h, remove, scale, coreDist) {
+  const filled = new Uint8Array(ink);
+  {
+    const kept = new Uint8Array(w * h);
+    for (let i = 0;i < w * h; i += 1)
+      kept[i] = ink[i] ? 0 : 1;
+    const holes = labelComponents(kept, w, h, false);
+    const kill = new Uint8Array(holes.stats.count);
+    for (let i = 0;i < holes.stats.count; i += 1) {
+      if (!holes.stats.touchesBorder[i] && (holes.stats.area[i] ?? 0) <= 5000 * scale * scale) {
+        kill[i] = 1;
+      }
+    }
+    for (let idx = 0;idx < w * h; idx += 1) {
+      const label = holes.labels[idx] ?? -1;
+      if (label >= 0 && kill[label])
+        filled[idx] = 1;
+    }
+  }
+  ink = filled;
+  const { labels, stats } = labelComponents(ink, w, h, true);
+  const lineLike = new Uint8Array(stats.count);
+  for (let i = 0;i < stats.count; i += 1) {
+    const info = compInfo(stats, i);
+    if (Math.max(info.bw, info.bh) > 140 * scale && info.fill < 0.42)
+      lineLike[i] = 1;
+  }
+  const dist = maskDistance(ink, w, h);
+  const stampRadius = 31 * scale;
+  for (let y = 0;y < h; y += 3) {
+    for (let x = 0;x < w; x += 3) {
+      const idx = y * w + x;
+      const label = labels[idx] ?? -1;
+      if (label < 0 || !lineLike[label])
+        continue;
+      if ((dist[idx] ?? 0) < coreDist * scale)
+        continue;
+      const x0 = Math.max(0, Math.floor(x - stampRadius));
+      const x1 = Math.min(w - 1, Math.ceil(x + stampRadius));
+      const y0 = Math.max(0, Math.floor(y - stampRadius));
+      const y1 = Math.min(h - 1, Math.ceil(y + stampRadius));
+      for (let sy = y0;sy <= y1; sy += 1) {
+        for (let sx = x0;sx <= x1; sx += 1) {
+          const d = Math.hypot(sx - x, sy - y);
+          if (d > stampRadius)
+            continue;
+          const sIdx = sy * w + sx;
+          if (d <= 7 * scale || ink[sIdx]) {
+            remove[sIdx] = 1;
+            continue;
+          }
+          const r = data[sIdx * 4] ?? 0;
+          const g = data[sIdx * 4 + 1] ?? 0;
+          const b = data[sIdx * 4 + 2] ?? 0;
+          const lum = (r + g + b) / 3;
+          const sat = Math.max(r, g, b) - Math.min(r, g, b);
+          if (sat < 40 && lum >= 100 || sat > 45)
+            remove[sIdx] = 1;
+        }
+      }
+    }
+  }
+}
+function buildLevel(w, h, rgb, mask) {
+  const list = [];
+  for (let i = 0;i < w * h; i += 1)
+    if (mask[i])
+      list.push(i);
+  return { w, h, rgb, mask, masked: Int32Array.from(list) };
+}
+function downsampleLevel(level) {
+  const nw = Math.max(1, Math.ceil(level.w / 2));
+  const nh = Math.max(1, Math.ceil(level.h / 2));
+  const rgb = new Float32Array(nw * nh * 3);
+  const mask = new Uint8Array(nw * nh);
+  for (let y = 0;y < nh; y += 1) {
+    for (let x = 0;x < nw; x += 1) {
+      let kept = 0;
+      let total = 0;
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      let ar = 0;
+      let ag = 0;
+      let ab = 0;
+      for (let dy = 0;dy < 2; dy += 1) {
+        for (let dx = 0;dx < 2; dx += 1) {
+          const sx = x * 2 + dx;
+          const sy = y * 2 + dy;
+          if (sx >= level.w || sy >= level.h)
+            continue;
+          const sIdx = sy * level.w + sx;
+          total += 1;
+          ar += level.rgb[sIdx * 3] ?? 0;
+          ag += level.rgb[sIdx * 3 + 1] ?? 0;
+          ab += level.rgb[sIdx * 3 + 2] ?? 0;
+          if (!level.mask[sIdx]) {
+            kept += 1;
+            sr += level.rgb[sIdx * 3] ?? 0;
+            sg += level.rgb[sIdx * 3 + 1] ?? 0;
+            sb += level.rgb[sIdx * 3 + 2] ?? 0;
+          }
+        }
+      }
+      const idx = y * nw + x;
+      if (kept * 2 >= total && kept > 0) {
+        mask[idx] = 0;
+        rgb[idx * 3] = sr / kept;
+        rgb[idx * 3 + 1] = sg / kept;
+        rgb[idx * 3 + 2] = sb / kept;
+      } else {
+        mask[idx] = 1;
+        rgb[idx * 3] = ar / Math.max(1, total);
+        rgb[idx * 3 + 1] = ag / Math.max(1, total);
+        rgb[idx * 3 + 2] = ab / Math.max(1, total);
+      }
+    }
+  }
+  return buildLevel(nw, nh, rgb, mask);
+}
+function diffuseSweeps(level, sweeps) {
+  const { w, h, rgb, masked } = level;
+  for (let sweep = 0;sweep < sweeps; sweep += 1) {
+    const forward = sweep % 2 === 0;
+    for (let k = 0;k < masked.length; k += 1) {
+      const idx = masked[forward ? k : masked.length - 1 - k] ?? 0;
+      const x = idx % w;
+      const y = idx / w | 0;
+      let count = 0;
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      const neighbors = [
+        x > 0 ? idx - 1 : -1,
+        x < w - 1 ? idx + 1 : -1,
+        y > 0 ? idx - w : -1,
+        y < h - 1 ? idx + w : -1
+      ];
+      for (const n of neighbors) {
+        if (n < 0)
+          continue;
+        count += 1;
+        sr += rgb[n * 3] ?? 0;
+        sg += rgb[n * 3 + 1] ?? 0;
+        sb += rgb[n * 3 + 2] ?? 0;
+      }
+      if (count > 0) {
+        rgb[idx * 3] = sr / count;
+        rgb[idx * 3 + 1] = sg / count;
+        rgb[idx * 3 + 2] = sb / count;
+      }
+    }
+  }
+}
+function inpaintDiffusion(data, w, h, remove) {
+  const rgb0 = new Float32Array(w * h * 3);
+  for (let i = 0;i < w * h; i += 1) {
+    rgb0[i * 3] = data[i * 4] ?? 0;
+    rgb0[i * 3 + 1] = data[i * 4 + 1] ?? 0;
+    rgb0[i * 3 + 2] = data[i * 4 + 2] ?? 0;
+  }
+  const levels = [buildLevel(w, h, rgb0, new Uint8Array(remove))];
+  while (levels.length < 7) {
+    const last = levels[levels.length - 1];
+    if (!last || last.w <= 72 && last.h <= 72)
+      break;
+    levels.push(downsampleLevel(last));
+  }
+  for (let li = levels.length - 1;li >= 0; li -= 1) {
+    const level = levels[li];
+    if (!level)
+      continue;
+    const coarser = levels[li + 1];
+    if (coarser) {
+      for (const idx of level.masked) {
+        const x = idx % level.w;
+        const y = idx / level.w | 0;
+        const fx = Math.min(coarser.w - 1, Math.max(0, (x + 0.5) / 2 - 0.5));
+        const fy = Math.min(coarser.h - 1, Math.max(0, (y + 0.5) / 2 - 0.5));
+        const x0 = Math.floor(fx);
+        const y0 = Math.floor(fy);
+        const x1 = Math.min(coarser.w - 1, x0 + 1);
+        const y1 = Math.min(coarser.h - 1, y0 + 1);
+        const tx = fx - x0;
+        const ty = fy - y0;
+        for (let c = 0;c < 3; c += 1) {
+          const top = (coarser.rgb[(y0 * coarser.w + x0) * 3 + c] ?? 0) * (1 - tx) + (coarser.rgb[(y0 * coarser.w + x1) * 3 + c] ?? 0) * tx;
+          const bottom = (coarser.rgb[(y1 * coarser.w + x0) * 3 + c] ?? 0) * (1 - tx) + (coarser.rgb[(y1 * coarser.w + x1) * 3 + c] ?? 0) * tx;
+          level.rgb[idx * 3 + c] = top * (1 - ty) + bottom * ty;
+        }
+      }
+    }
+    diffuseSweeps(level, li === levels.length - 1 ? 220 : li === 0 ? 26 : 44);
+  }
+  const base = levels[0];
+  if (!base)
+    return;
+  for (const idx of base.masked) {
+    data[idx * 4] = base.rgb[idx * 3] ?? 0;
+    data[idx * 4 + 1] = base.rgb[idx * 3 + 1] ?? 0;
+    data[idx * 4 + 2] = base.rgb[idx * 3 + 2] ?? 0;
+    data[idx * 4 + 3] = 255;
+  }
+  const src = new Uint8ClampedArray(data);
+  for (const idx of base.masked) {
+    const x = idx % w;
+    const y = idx / w | 0;
+    if (x === 0 || y === 0 || x === w - 1 || y === h - 1)
+      continue;
+    for (let c = 0;c < 3; c += 1) {
+      let sum = 0;
+      for (let dy = -1;dy <= 1; dy += 1) {
+        for (let dx = -1;dx <= 1; dx += 1) {
+          sum += src[((y + dy) * w + (x + dx)) * 4 + c] ?? 0;
+        }
+      }
+      const avg = sum / 9;
+      data[idx * 4 + c] = (src[idx * 4 + c] ?? 0) * 0.65 + avg * 0.35;
+    }
+  }
+}
+function bridgeStructures(data, w, h, remove, structure, scale) {
+  const s2 = scale * scale;
+  const { labels, stats } = labelComponents(structure, w, h, true);
+  const dist = maskDistance(structure, w, h);
+  const contact = new Uint8Array(w * h);
+  for (let y = 0;y < h; y += 1) {
+    for (let x = 0;x < w; x += 1) {
+      const idx = y * w + x;
+      if (!structure[idx])
+        continue;
+      if (x > 0 && remove[idx - 1] || x < w - 1 && remove[idx + 1] || y > 0 && remove[idx - w] || y < h - 1 && remove[idx + w]) {
+        contact[idx] = 1;
+      }
+    }
+  }
+  const clusters = [];
+  const seen = new Uint8Array(w * h);
+  const clusterRadius = 26 * scale;
+  for (let start = 0;start < w * h; start += 1) {
+    if (!contact[start] || seen[start])
+      continue;
+    const comp = labels[start] ?? -1;
+    if (comp < 0 || (stats.area[comp] ?? 0) < 420 * s2 || (stats.area[comp] ?? 0) > 52000 * s2) {
+      seen[start] = 1;
+      continue;
+    }
+    const sx = start % w;
+    const sy = start / w | 0;
+    const members = [];
+    const queue = [start];
+    seen[start] = 1;
+    while (queue.length > 0) {
+      const idx = queue.pop() ?? 0;
+      members.push(idx);
+      const x = idx % w;
+      const y = idx / w | 0;
+      for (let dy = -1;dy <= 1; dy += 1) {
+        for (let dx = -1;dx <= 1; dx += 1) {
+          if (dx === 0 && dy === 0)
+            continue;
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h)
+            continue;
+          if (Math.hypot(nx - sx, ny - sy) > clusterRadius)
+            continue;
+          const nIdx = ny * w + nx;
+          if (contact[nIdx] && !seen[nIdx] && labels[nIdx] === comp) {
+            seen[nIdx] = 1;
+            queue.push(nIdx);
+          }
+        }
+      }
+    }
+    if (members.length < 3)
+      continue;
+    let cx = 0;
+    let cy = 0;
+    for (const idx of members) {
+      cx += idx % w;
+      cy += idx / w | 0;
+    }
+    cx /= members.length;
+    cy /= members.length;
+    const nearR = 58 * scale;
+    let mx = 0;
+    let my = 0;
+    let mn = 0;
+    let sxx = 0;
+    let syy = 0;
+    let sxy = 0;
+    let sr = 0;
+    let sg = 0;
+    let sb = 0;
+    let coreN = 0;
+    let thickMax = 0;
+    const dists = [];
+    const x0 = Math.max(0, Math.floor(cx - nearR));
+    const x1 = Math.min(w - 1, Math.ceil(cx + nearR));
+    const y0 = Math.max(0, Math.floor(cy - nearR));
+    const y1 = Math.min(h - 1, Math.ceil(cy + nearR));
+    for (let y = y0;y <= y1; y += 1) {
+      for (let x = x0;x <= x1; x += 1) {
+        const idx = y * w + x;
+        if (labels[idx] !== comp)
+          continue;
+        if (Math.hypot(x - cx, y - cy) > nearR)
+          continue;
+        mx += x;
+        my += y;
+        mn += 1;
+        sxx += x * x;
+        syy += y * y;
+        sxy += x * y;
+        const dHere = dist[idx] ?? 0;
+        dists.push(dHere);
+        if (dHere > thickMax)
+          thickMax = dHere;
+      }
+    }
+    if (mn < 20)
+      continue;
+    mx /= mn;
+    my /= mn;
+    dists.sort((a, b) => a - b);
+    const p90 = dists[Math.min(dists.length - 1, Math.floor(dists.length * 0.9))] ?? thickMax;
+    const thick = (p90 + thickMax) / 2;
+    const coreDist = Math.max(1.5, thick * 0.5);
+    for (let y = y0;y <= y1; y += 1) {
+      for (let x = x0;x <= x1; x += 1) {
+        const idx = y * w + x;
+        if (labels[idx] !== comp)
+          continue;
+        if (Math.hypot(x - cx, y - cy) > nearR)
+          continue;
+        if ((dist[idx] ?? 0) < coreDist)
+          continue;
+        sr += data[idx * 4] ?? 0;
+        sg += data[idx * 4 + 1] ?? 0;
+        sb += data[idx * 4 + 2] ?? 0;
+        coreN += 1;
+      }
+    }
+    const cxx = sxx / mn - mx * mx;
+    const cyy = syy / mn - my * my;
+    const cxy = sxy / mn - mx * my;
+    const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+    let dx = Math.cos(theta);
+    let dy = Math.sin(theta);
+    if (dx * (cx - mx) + dy * (cy - my) < 0) {
+      dx = -dx;
+      dy = -dy;
+    }
+    if (Math.hypot(cx - mx, cy - my) < 3)
+      continue;
+    let anchorX = cx;
+    let anchorY = cy;
+    let anchorScore = Infinity;
+    const anchorCore = Math.max(2, thick * 0.88);
+    for (let y = y0;y <= y1; y += 1) {
+      for (let x = x0;x <= x1; x += 1) {
+        const idx = y * w + x;
+        if (labels[idx] !== comp)
+          continue;
+        const dHere = dist[idx] ?? 0;
+        if (dHere < anchorCore)
+          continue;
+        const score = Math.hypot(x - cx, y - cy) - dHere * 0.5;
+        if (score < anchorScore) {
+          anchorScore = score;
+          anchorX = x;
+          anchorY = y;
+        }
+      }
+    }
+    clusters.push({
+      comp,
+      cx: anchorX,
+      cy: anchorY,
+      dx,
+      dy,
+      thick: Math.max(1.2, thick),
+      r: coreN > 0 ? sr / coreN : 0,
+      g: coreN > 0 ? sg / coreN : 0,
+      b: coreN > 0 ? sb / coreN : 0,
+      count: members.length
     });
-    var bb = bins[target];
-    if (area > bb.maxComp) bb.maxComp = area;
   }
-  /* Fronteiras entre componentes vizinhos (arestas, sem deduplicar). */
-  var pairA = [], pairB = [];
-  for (y = 0; y < h; y += 1) {
-    for (x = 0; x < w; x += 1) {
-      i = y * w + x;
-      var a = compId[i];
-      if (x < w - 1) {
-        var bId = compId[i + 1];
-        if (bId !== a) {
-          comps[a].boundary += 1; comps[bId].boundary += 1;
-          if (comps[a].area <= maxPairArea && comps[bId].area <= maxPairArea) {
-            pairA.push(a); pairB.push(bId);
-          }
+  if (clusters.length === 0)
+    return;
+  const localSurround = (ax, ay, bx, by) => {
+    const pad = 36 * scale;
+    const x0 = Math.max(0, Math.floor(Math.min(ax, bx) - pad));
+    const x1 = Math.min(w - 1, Math.ceil(Math.max(ax, bx) + pad));
+    const y0 = Math.max(0, Math.floor(Math.min(ay, by) - pad));
+    const y1 = Math.min(h - 1, Math.ceil(Math.max(ay, by) + pad));
+    const bins = new Map;
+    for (let y = y0;y <= y1; y += 2) {
+      for (let x = x0;x <= x1; x += 2) {
+        const idx = y * w + x;
+        if (remove[idx] || structure[idx])
+          continue;
+        const r = data[idx * 4] ?? 0;
+        const g = data[idx * 4 + 1] ?? 0;
+        const b = data[idx * 4 + 2] ?? 0;
+        const key = r >> 4 << 8 | g >> 4 << 4 | b >> 4;
+        const bin = bins.get(key) ?? { n: 0, r: 0, g: 0, b: 0 };
+        bin.n += 1;
+        bin.r += r;
+        bin.g += g;
+        bin.b += b;
+        bins.set(key, bin);
+      }
+    }
+    let best = null;
+    for (const bin of bins.values()) {
+      if (!best || bin.n > best.n)
+        best = bin;
+    }
+    if (!best || best.n < 20)
+      return null;
+    return { r: best.r / best.n, g: best.g / best.n, b: best.b / best.n };
+  };
+  const paintPath = (points, radius, r, g, b, surround) => {
+    const clearWidth = Math.max(8 * scale, radius * 1.8);
+    const reach = radius + (surround ? clearWidth : 2);
+    if (points.length === 0)
+      return;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const pt of points) {
+      if (pt.x < minX)
+        minX = pt.x;
+      if (pt.x > maxX)
+        maxX = pt.x;
+      if (pt.y < minY)
+        minY = pt.y;
+      if (pt.y > maxY)
+        maxY = pt.y;
+    }
+    const x0 = Math.max(0, Math.floor(minX - reach - 2));
+    const x1 = Math.min(w - 1, Math.ceil(maxX + reach + 2));
+    const y0 = Math.max(0, Math.floor(minY - reach - 2));
+    const y1 = Math.min(h - 1, Math.ceil(maxY + reach + 2));
+    for (let y = y0;y <= y1; y += 1) {
+      for (let x = x0;x <= x1; x += 1) {
+        let d = Infinity;
+        if (points.length === 1) {
+          const pt = points[0];
+          if (pt)
+            d = Math.hypot(x - pt.x, y - pt.y);
+        }
+        for (let i = 0;i + 1 < points.length; i += 1) {
+          const a = points[i];
+          const bPt = points[i + 1];
+          if (!a || !bPt)
+            continue;
+          const vx = bPt.x - a.x;
+          const vy = bPt.y - a.y;
+          const len2 = vx * vx + vy * vy;
+          const t = len2 > 0 ? Math.max(0, Math.min(1, ((x - a.x) * vx + (y - a.y) * vy) / len2)) : 0;
+          const dd = Math.hypot(x - (a.x + vx * t), y - (a.y + vy * t));
+          if (dd < d)
+            d = dd;
+          if (d <= 0.5)
+            break;
+        }
+        if (d > reach + 1.6)
+          continue;
+        const idx = y * w + x;
+        const pr = data[idx * 4] ?? 0;
+        const pg = data[idx * 4 + 1] ?? 0;
+        const pb = data[idx * 4 + 2] ?? 0;
+        const pLum = (pr + pg + pb) / 3;
+        const pSat = Math.max(pr, pg, pb) - Math.min(pr, pg, pb);
+        const surroundLum = surround ? (surround.r + surround.g + surround.b) / 3 : 0;
+        const shadowLike = surround !== null && !structure[idx] && pLum < surroundLum - 14 && pSat < 50;
+        if (!remove[idx] && !shadowLike && d > radius * 0.8)
+          continue;
+        if (d <= radius) {
+          data[idx * 4] = r;
+          data[idx * 4 + 1] = g;
+          data[idx * 4 + 2] = b;
+          data[idx * 4 + 3] = 255;
+        } else if (surround && (remove[idx] || shadowLike) && d <= radius + clearWidth) {
+          const mix = d <= radius + 1.6 ? 0.55 : 0.9;
+          data[idx * 4] = (data[idx * 4] ?? 0) * (1 - mix) + surround.r * mix;
+          data[idx * 4 + 1] = (data[idx * 4 + 1] ?? 0) * (1 - mix) + surround.g * mix;
+          data[idx * 4 + 2] = (data[idx * 4 + 2] ?? 0) * (1 - mix) + surround.b * mix;
+          data[idx * 4 + 3] = 255;
+        } else if (remove[idx] && d <= radius + 1.6) {
+          data[idx * 4] = ((data[idx * 4] ?? 0) + r) / 2;
+          data[idx * 4 + 1] = ((data[idx * 4 + 1] ?? 0) + g) / 2;
+          data[idx * 4 + 2] = ((data[idx * 4 + 2] ?? 0) + b) / 2;
         }
       }
-      if (y < h - 1) {
-        var cId = compId[i + w];
-        if (cId !== a) {
-          comps[a].boundary += 1; comps[cId].boundary += 1;
-          if (comps[a].area <= maxPairArea && comps[cId].area <= maxPairArea) {
-            pairA.push(a); pairB.push(cId);
-          }
+    }
+  };
+  const painted = [];
+  const pointSegDist = (px, py, seg) => {
+    const vx = seg.bx - seg.ax;
+    const vy = seg.by - seg.ay;
+    const len2 = vx * vx + vy * vy;
+    const t = len2 > 0 ? Math.max(0, Math.min(1, ((px - seg.ax) * vx + (py - seg.ay) * vy) / len2)) : 0;
+    return Math.hypot(px - (seg.ax + vx * t), py - (seg.ay + vy * t));
+  };
+  const corridorDuplicate = (ax, ay, bx, by, radius) => {
+    const vx = bx - ax;
+    const vy = by - ay;
+    const len = Math.max(1, Math.hypot(vx, vy));
+    return painted.some((seg) => {
+      const svx = seg.bx - seg.ax;
+      const svy = seg.by - seg.ay;
+      const slen = Math.max(1, Math.hypot(svx, svy));
+      const dot = Math.abs((vx * svx + vy * svy) / (len * slen));
+      if (dot < 0.82)
+        return false;
+      let close = 0;
+      for (const t of [0.3, 0.5, 0.7, 0.9]) {
+        if (pointSegDist(ax + vx * t, ay + vy * t, seg) < (radius + seg.radius) * 0.85) {
+          close += 1;
         }
       }
+      return close >= 2;
+    });
+  };
+  const paintSegment = (ax, ay, bx, by, radius, r, g, b) => {
+    paintPath([{ x: ax, y: ay }, { x: bx, y: by }], radius, r, g, b, localSurround(ax, ay, bx, by));
+    painted.push({ ax, ay, bx, by, radius });
+  };
+  const paintCurve = (a, b, radius, r, g, bl) => {
+    const gap = Math.hypot(b.cx - a.cx, b.cy - a.cy);
+    const c1x = a.cx + a.dx * gap * 0.32;
+    const c1y = a.cy + a.dy * gap * 0.32;
+    const c2x = b.cx + b.dx * gap * 0.32;
+    const c2y = b.cy + b.dy * gap * 0.32;
+    const points = [];
+    const steps = Math.max(4, Math.ceil(gap / 6));
+    for (let i = 0;i <= steps; i += 1) {
+      const t = i / steps;
+      const u = 1 - t;
+      points.push({
+        x: u * u * u * a.cx + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * b.cx,
+        y: u * u * u * a.cy + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * b.cy
+      });
     }
-  }
-  return { bins: bins, comps: comps, compId: compId, pairA: pairA, pairB: pairB };
-}
-
-function buildPalette(analysis, w, h, s) {
-  var n = w * h;
-  var bins = analysis.bins, comps = analysis.comps;
-  var i, c;
-  for (i = 0; i < comps.length; i += 1) {
-    c = comps[i];
-    c.structure = compIsStructure(c, s, w, h, n);
-    if (c.structure) bins[c.bin].structArea = (bins[c.bin].structArea || 0) + c.area;
-  }
-  for (i = 0; i < bins.length; i += 1) {
-    var share = (bins[i].structArea || 0) / bins[i].count;
-    var binLum = 0.299 * bins[i].sr / bins[i].count +
-      0.587 * bins[i].sg / bins[i].count + 0.114 * bins[i].sb / bins[i].count;
-    /* Cor escura de pin/letra precisa provar muito mais estrutura. */
-    bins[i].hasStruct = share >= 0.1 && (binLum >= 150 || share >= 0.25);
-  }
-  for (i = 0; i < comps.length; i += 1) comps[i].binStruct = bins[comps[i].bin].hasStruct;
-  var palette = [];
-  for (i = 0; i < bins.length; i += 1) {
-    var bin = bins[i];
-    var coverage = bin.count / n;
-    var include = coverage >= 0.04 || bin.maxComp >= 0.015 * n ||
-      (bin.hasStruct && coverage >= 0.0005);
-    if (!include) continue;
-    var r = bin.sr / bin.count, g = bin.sg / bin.count, b = bin.sb / bin.count;
-    var merged = false;
-    for (var j = 0; j < palette.length; j += 1) {
-      var p = palette[j];
-      var dr = r - p.r, dg = g - p.g, db = b - p.b;
-      if (dr * dr + dg * dg + db * db < 100) { /* cores próximas: funde ponderando */
-        var tot = p.count + bin.count;
-        p.r = (p.r * p.count + r * bin.count) / tot;
-        p.g = (p.g * p.count + g * bin.count) / tot;
-        p.b = (p.b * p.count + b * bin.count) / tot;
-        p.count = tot;
-        merged = true;
-        break;
-      }
-    }
-    if (!merged) palette.push({ r: r, g: g, b: b, count: bin.count });
-  }
-  return palette;
-}
-
-function dilateRemoveProtected(remove, protect, w, h, radius) {
-  for (var step = 0; step < radius; step += 1) {
-    var grown = new Uint8Array(remove);
-    for (var y = 0; y < h; y += 1) {
-      for (var x = 0; x < w; x += 1) {
-        var idx = y * w + x;
-        if (remove[idx] || protect[idx]) continue;
-        if ((x > 0 && remove[idx - 1]) || (x < w - 1 && remove[idx + 1]) ||
-            (y > 0 && remove[idx - w]) || (y < h - 1 && remove[idx + w])) grown[idx] = 1;
-      }
-    }
-    remove.set(grown);
-  }
-}
-
-function fillSmallHoles(remove, keep, w, h, maxArea) {
-  var n = w * h;
-  var seen = new Uint8Array(n);
-  var stack = new Int32Array(n);
-  var sp = 0, x, y, idx;
-  function push(i) { if (!remove[i] && !seen[i]) { seen[i] = 1; stack[sp] = i; sp += 1; } }
-  for (x = 0; x < w; x += 1) { push(x); push((h - 1) * w + x); }
-  for (y = 0; y < h; y += 1) { push(y * w); push(y * w + w - 1); }
-  while (sp > 0) {
-    sp -= 1; idx = stack[sp]; x = idx % w; y = (idx / w) | 0;
-    if (x > 0) push(idx - 1);
-    if (x < w - 1) push(idx + 1);
-    if (y > 0) push(idx - w);
-    if (y < h - 1) push(idx + w);
-  }
-  var members = [];
-  for (var start = 0; start < n; start += 1) {
-    if (remove[start] || seen[start]) continue;
-    sp = 0; stack[sp] = start; sp += 1; seen[start] = 1;
-    members.length = 0;
-    var tooBig = false;
-    var keepCount = 0;
-    while (sp > 0) {
-      sp -= 1; idx = stack[sp];
-      if (keep && keep[idx]) keepCount += 1;
-      if (!tooBig) {
-        members.push(idx);
-        if (members.length > maxArea) { tooBig = true; members.length = 0; }
-      }
-      x = idx % w; y = (idx / w) | 0;
-      if (x > 0) push(idx - 1);
-      if (x < w - 1) push(idx + 1);
-      if (y > 0) push(idx - w);
-      if (y < h - 1) push(idx + w);
-    }
-    /* Buraco com desenho dentro (trecho de via cercado pelo halo) fica. */
-    if (!tooBig && keepCount <= 0.15 * members.length) {
-      for (var i = 0; i < members.length; i += 1) remove[members[i]] = 1;
-    }
-  }
-}
-
-/* Preenche buracos só com cores do desenho (sourceOk): busca em
-   largura a partir das bordas + suavização seletiva sem cruzar bordas. */
-function inpaintPixels(px, w, h, remove, sourceOk, sourceCost) {
-  var n = w * h;
-  var sourceIdx = new Int32Array(n).fill(-1);
-  var removedList = [];
-  var j;
-  for (j = 0; j < n; j += 1) if (remove[j]) removedList.push(j);
-  if (removedList.length === 0) return;
-  /* Dijkstra multi-fonte com baldes: cor de estrutura (via/rio) custa
-     barato só nos primeiros passos e reconecta sob a escrita; fundo/
-     quarteirão custa 4. Se a estrutura continuasse barata longe da
-     fonte, ela inundaria a área removida de um pin sobre a via e
-     viraria um borrão mais largo que a faixa — por isso o passo da
-     estrutura encarece depois de ~13 passos e o resto do disco do
-     pin é preenchido com o fundo, mantendo a largura da via. */
-  var dist = new Int32Array(n).fill(1073741824);
-  var hops = new Int32Array(n);
-  var inpaintScale = clamp(w / 900, 0.5, 1.15);
-  var hopCap = Math.round(72 * inpaintScale);
-  var cheapHops = Math.round(13 * inpaintScale);
-  var buckets = [];
-  var maxBucket = -1;
-  function bucketPush(d, idx) {
-    while (buckets.length <= d) buckets.push([]);
-    buckets[d].push(idx);
-    if (d > maxBucket) maxBucket = d;
-  }
-  function seed(onlyOk) {
-    for (j = 0; j < n; j += 1) {
-      if (remove[j] || sourceIdx[j] !== -1) continue;
-      if (onlyOk && sourceOk && !sourceOk[j]) continue;
-      if (!onlyOk && sourceOk && sourceOk[j]) continue;
-      var jx = j % w, jy = (j / w) | 0;
-      if ((jx > 0 && remove[j - 1]) || (jx < w - 1 && remove[j + 1]) ||
-          (jy > 0 && remove[j - w]) || (jy < h - 1 && remove[j + w])) {
-        sourceIdx[j] = j;
-        dist[j] = 0;
-        bucketPush(0, j);
+    paintPath(points, radius, r, g, bl, localSurround(a.cx, a.cy, b.cx, b.cy));
+    painted.push({ ax: a.cx, ay: a.cy, bx: b.cx, by: b.cy, radius });
+  };
+  const radiusFor = (cluster) => {
+    const lum = (cluster.r + cluster.g + cluster.b) / 3;
+    return Math.max(1.1, cluster.thick * (lum > 200 ? 0.8 : 0.92));
+  };
+  const maxGap = 230 * scale;
+  const bestFor = new Int32Array(clusters.length).fill(-1);
+  const bestScore = new Float64Array(clusters.length).fill(Infinity);
+  for (let i = 0;i < clusters.length; i += 1) {
+    const a = clusters[i];
+    if (!a)
+      continue;
+    for (let j = 0;j < clusters.length; j += 1) {
+      if (i === j)
+        continue;
+      const b = clusters[j];
+      if (!b || b.comp === a.comp)
+        continue;
+      const vx = b.cx - a.cx;
+      const vy = b.cy - a.cy;
+      const gap = Math.hypot(vx, vy);
+      if (gap < 14 * scale || gap > maxGap)
+        continue;
+      const colorDist = Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
+      if (colorDist > 42)
+        continue;
+      const thickRatio = Math.max(a.thick, b.thick) / Math.min(a.thick, b.thick);
+      if (thickRatio > 1.8)
+        continue;
+      const alignA = (a.dx * vx + a.dy * vy) / gap;
+      const alignB = -(b.dx * vx + b.dy * vy) / gap;
+      if (alignA < 0.45 || alignB < 0.45)
+        continue;
+      const score = gap + colorDist * 2 + (2 - alignA - alignB) * 90;
+      if (score < (bestScore[i] ?? Infinity)) {
+        bestScore[i] = score;
+        bestFor[i] = j;
       }
     }
   }
-  function runDijkstra() {
-    var d = 0;
-    while (d <= maxBucket) {
-      var bucket = buckets[d];
-      if (!bucket || bucket.length === 0) { d += 1; continue; }
-      var cur = bucket.pop();
-      if (dist[cur] !== d) continue;
-      var baseStep = sourceCost ? sourceCost[sourceIdx[cur]] : 1;
-      if (baseStep <= 2 && hops[cur] >= hopCap) continue;
-      if (baseStep >= 10 && hops[cur] >= 2) continue; /* faixa reconstruída não alarga */
-      var step = baseStep;
-      if (baseStep <= 2 && hops[cur] > cheapHops) step = 5;
-      var cx = cur % w, cy = (cur / w) | 0;
-      var nd = d + step;
-      if (cx > 0) relax(cur - 1, cur, nd);
-      if (cx < w - 1) relax(cur + 1, cur, nd);
-      if (cy > 0) relax(cur - w, cur, nd);
-      if (cy < h - 1) relax(cur + w, cur, nd);
-    }
-    function relax(m, from, nd) {
-      if (!remove[m] || nd >= dist[m]) return;
-      dist[m] = nd;
-      hops[m] = hops[from] + 1;
-      sourceIdx[m] = sourceIdx[from];
-      bucketPush(nd, m);
-    }
+  const paired = new Uint8Array(clusters.length);
+  for (let i = 0;i < clusters.length; i += 1) {
+    const j = bestFor[i] ?? -1;
+    if (j < 0 || paired[i] || paired[j])
+      continue;
+    if ((bestFor[j] ?? -1) !== i)
+      continue;
+    const a = clusters[i];
+    const b = clusters[j];
+    if (!a || !b)
+      continue;
+    paired[i] = 1;
+    paired[j] = 1;
+    const radius = (radiusFor(a) + radiusFor(b)) / 2;
+    if (corridorDuplicate(a.cx, a.cy, b.cx, b.cy, radius))
+      continue;
+    paintCurve(a, b, radius, (a.r + b.r) / 2, (a.g + b.g) / 2, (a.b + b.b) / 2);
   }
-  seed(true);
-  runDijkstra();
-  var missing = false;
-  for (j = 0; j < removedList.length; j += 1) {
-    if (sourceIdx[removedList[j]] === -1) { missing = true; break; }
-  }
-  if (missing) { seed(false); runDijkstra(); }
-  for (j = 0; j < removedList.length; j += 1) {
-    var p = removedList[j];
-    var src = sourceIdx[p];
-    if (src >= 0) {
-      px[p * 4] = px[src * 4];
-      px[p * 4 + 1] = px[src * 4 + 1];
-      px[p * 4 + 2] = px[src * 4 + 2];
+  const edgeCandidates = [];
+  const edgeTravelCap = Math.max(maxGap * 1.35, Math.max(w, h) * 0.44);
+  const edgeRemoveFrac = (edge) => {
+    let removed = 0;
+    let total = 0;
+    if (edge === "left" || edge === "right") {
+      const x = edge === "left" ? 0 : w - 1;
+      for (let y = 0;y < h; y += 2) {
+        total += 1;
+        if (remove[y * w + x])
+          removed += 1;
+      }
     } else {
-      px[p * 4] = 255; px[p * 4 + 1] = 255; px[p * 4 + 2] = 255;
-    }
-  }
-  /* Suavização seletiva dentro do buraco, sem atravessar bordas de cor. */
-  for (var iter = 0; iter < 16; iter += 1) {
-    var forward = iter % 2 === 0;
-    for (var jj = 0; jj < removedList.length; jj += 1) {
-      j = forward ? jj : removedList.length - 1 - jj;
-      p = removedList[j];
-      var pxX = p % w, pxY = (p / w) | 0;
-      var cr = px[p * 4], cg = px[p * 4 + 1], cb = px[p * 4 + 2];
-      var sumR = cr, sumG = cg, sumB = cb, weight = 1;
-      if (pxX > 0) {
-        var q = p - 1;
-        var dr = px[q * 4] - cr, dg = px[q * 4 + 1] - cg, db = px[q * 4 + 2] - cb;
-        if (dr * dr + dg * dg + db * db <= 3600) {
-          sumR += px[q * 4]; sumG += px[q * 4 + 1]; sumB += px[q * 4 + 2]; weight += 1;
-        }
+      const y = edge === "top" ? 0 : h - 1;
+      for (let x = 0;x < w; x += 2) {
+        total += 1;
+        if (remove[y * w + x])
+          removed += 1;
       }
-      if (pxX < w - 1) {
-        q = p + 1;
-        dr = px[q * 4] - cr; dg = px[q * 4 + 1] - cg; db = px[q * 4 + 2] - cb;
-        if (dr * dr + dg * dg + db * db <= 3600) {
-          sumR += px[q * 4]; sumG += px[q * 4 + 1]; sumB += px[q * 4 + 2]; weight += 1;
-        }
-      }
-      if (pxY > 0) {
-        q = p - w;
-        dr = px[q * 4] - cr; dg = px[q * 4 + 1] - cg; db = px[q * 4 + 2] - cb;
-        if (dr * dr + dg * dg + db * db <= 3600) {
-          sumR += px[q * 4]; sumG += px[q * 4 + 1]; sumB += px[q * 4 + 2]; weight += 1;
-        }
-      }
-      if (pxY < h - 1) {
-        q = p + w;
-        dr = px[q * 4] - cr; dg = px[q * 4 + 1] - cg; db = px[q * 4 + 2] - cb;
-        if (dr * dr + dg * dg + db * db <= 3600) {
-          sumR += px[q * 4]; sumG += px[q * 4 + 1]; sumB += px[q * 4 + 2]; weight += 1;
-        }
-      }
-      px[p * 4] = sumR / weight; px[p * 4 + 1] = sumG / weight; px[p * 4 + 2] = sumB / weight;
     }
-  }
-}
-
-/* Faixa longa e contínua (rodovia clara, por exemplo) pode estar
-   totalmente coberta pelo nome escrito sobre ela: removida a escrita,
-   o preenchimento comum fecharia o lugar com o fundo e a via sumiria
-   nas pontas, sobrando só o trecho visível. Aqui a cor da faixa é
-   identificada no trecho visível (componente estrutural longo e
-   espesso, fora da cor dominante) e a faixa é reconstruída por baixo
-   da escrita, seguindo a tangente do trecho e com a mesma largura e
-   cor, até sair do mapa ou reencontrar o outro trecho da mesma via.
-   Só reconstrói com evidência: a ponta do trecho precisa estar
-   truncada pela área removida (escrita/halo) e o caminho precisa
-   atravessar essa área até a borda ou até a via reaparecer; ponta
-   que é só troca de tom da mesma via, ou caminho sem escrita, não
-   inventa desenho. */
-function reconnectCoveredBands(px, w, h, remove, protect, sourceOk,
-    sourceCost, binStructMask, comps, compId, dom, s) {
-  var n = w * h, i, c;
-  var isCand = new Uint8Array(comps.length);
-  var candCount = 0;
-  for (i = 0; i < comps.length; i += 1) {
-    c = comps[i];
-    var cw = c.maxX - c.minX + 1, ch = c.maxY - c.minY + 1;
-    var maxDim = Math.max(cw, ch);
-    var thickness = c.area / maxDim;
-    var fill = c.area / (cw * ch);
-    var domDist = 999;
-    if (dom) {
-      var ddr = c.r - dom.r, ddg = c.g - dom.g, ddb = c.b - dom.b;
-      domDist = Math.sqrt(ddr * ddr + ddg * ddg + ddb * ddb);
-    }
-    /* Em print menor ou redimensionado, a mesma via se fragmenta em
-       vários componentes da mesma cor; cada fragmento alongado pode
-       ser a ponta que falta, por isso o comprimento mínimo é curto.
-       Só reconstrói quem atravessar escrita removida até a borda ou
-       até a via reaparecer — fragmento solto não inventa desenho. */
-    if (c.structure && c.binStruct && !c.removed &&
-        maxDim >= 28 * s && thickness >= 3.4 * s && thickness <= 30 * s &&
-        (fill <= 0.6 || maxDim / Math.min(cw, ch) >= 6) &&
-        domDist >= 24 && !(c.mn >= 238 && c.sat <= 0.08)) {
-      isCand[i] = 1;
-      candCount += 1;
-    }
-  }
-  if (candCount === 0) return;
-  var pixels = [];
-  for (i = 0; i < n; i += 1) {
-    var cid0 = compId[i];
-    if (isCand[cid0]) {
-      if (!pixels[cid0]) pixels[cid0] = [];
-      pixels[cid0].push(i);
-    }
-  }
-  function compDist2(oc, band) {
-    var dr = oc.r - band.r, dg = oc.g - band.g, db = oc.b - band.b;
-    return dr * dr + dg * dg + db * db;
-  }
-  function isBandPixel(idx, band) {
-    /* Trecho já reconstruído nesta passada também é faixa: os outros
-       fragmentos da mesma via seguem o mesmo caminho em vez de
-       pintar uma banda deslocada ao lado. */
-    if (painted && painted[idx]) {
-      var pr = px[idx * 4] - band.r, pg = px[idx * 4 + 1] - band.g,
-          pb = px[idx * 4 + 2] - band.b;
-      if (pr * pr + pg * pg + pb * pb <= 225) return true;
-    }
-    var oc = comps[compId[idx]];
-    if (oc.removed) return false;
-    var dBand = compDist2(oc, band);
-    if (dBand <= 225 && oc.binStruct) return true;
-    /* Tons da borda da mesma faixa (rodovia diagonal, por exemplo)
-       ficam mais longe da cor do centro, mas ainda são faixa: vale
-       se a cor estiver mais perto da faixa do que do fundo dominante
-       — assim o fundo nunca conta como faixa. Sem isso a largura
-       medida era só a do miolo e a reconstrução não acontecia. Só
-       para faixa de cor bem distinta do fundo: na via clara, via
-       fina vizinha tem cor parecida e não pode contar como faixa,
-       senão o caminho desvia para a rede de vias finas. */
-    if (!dom || dBand > 6400 || (oc.mn >= 238 && oc.sat <= 0.08)) return false;
-    var br = band.r - dom.r, bg2 = band.g - dom.g, bb2 = band.b - dom.b;
-    if (br * br + bg2 * bg2 + bb2 * bb2 <= 2025) return false;
-    var dr = oc.r - dom.r, dg = oc.g - dom.g, db = oc.b - dom.b;
-    return dBand < dr * dr + dg * dg + db * db;
-  }
-  /* Maior fragmento primeiro: ele mede largura/tangente melhor e a
-     reconstrução dele vale para os fragmentos menores da mesma via. */
-  var candList = [];
-  for (i = 0; i < comps.length; i += 1) if (isCand[i]) candList.push(i);
-  candList.sort(function (a, b) { return comps[b].area - comps[a].area; });
-  var painted = new Uint8Array(n);
-  for (var candIdx = 0; candIdx < candList.length; candIdx += 1) {
-    var ci = candList[candIdx];
-    c = comps[ci];
-    var pts = pixels[ci];
-    if (!pts || pts.length < Math.max(30, 70 * s * s)) continue;
-    var mx = 0, my = 0;
-    for (i = 0; i < pts.length; i += 1) { mx += pts[i] % w; my += (pts[i] / w) | 0; }
-    mx /= pts.length; my /= pts.length;
-    var covXX = 0, covYY = 0, covXY = 0;
-    for (i = 0; i < pts.length; i += 1) {
-      var dx = (pts[i] % w) - mx, dy = ((pts[i] / w) | 0) - my;
-      covXX += dx * dx; covYY += dy * dy; covXY += dx * dy;
-    }
-    var angle = 0.5 * Math.atan2(2 * covXY, covXX - covYY);
-    var ax = Math.cos(angle), ay = Math.sin(angle);
-    var minProj = 1e18, maxProj = -1e18;
-    var projs = new Float32Array(pts.length);
-    for (i = 0; i < pts.length; i += 1) {
-      var pr = ((pts[i] % w) - mx) * ax + (((pts[i] / w) | 0) - my) * ay;
-      projs[i] = pr;
-      if (pr < minProj) minProj = pr;
-      if (pr > maxProj) maxProj = pr;
-    }
-    var projRange = maxProj - minProj;
-    /* Janelas da ponta proporcionais ao fragmento: fragmento curto de
-       via fragmentada também precisa medir tangente e largura. */
-    var nearW = clamp(projRange * 0.22, 6 * s, 16 * s);
-    var innerLo = clamp(projRange * 0.5, 18 * s, 50 * s);
-    var innerHi = clamp(projRange * 0.85, innerLo + 10 * s, 88 * s);
-    for (var endSign = -1; endSign <= 1; endSign += 2) {
-      var extreme = endSign < 0 ? minProj : maxProj;
-      var nearX = 0, nearY = 0, nearCount = 0;
-      var innerX = 0, innerY = 0, innerCount = 0;
-      for (i = 0; i < pts.length; i += 1) {
-        var distIn = (extreme - projs[i]) * endSign;
-        var pxX = pts[i] % w, pxY = (pts[i] / w) | 0;
-        if (distIn <= nearW) { nearX += pxX; nearY += pxY; nearCount += 1; }
-        else if (distIn >= innerLo && distIn <= innerHi) {
-          innerX += pxX; innerY += pxY; innerCount += 1;
-        }
-      }
-      if (nearCount < 12 || innerCount < 12) continue;
-      nearX /= nearCount; nearY /= nearCount;
-      innerX /= innerCount; innerY /= innerCount;
-      var tx = nearX - innerX, ty = nearY - innerY;
-      var tLen = Math.sqrt(tx * tx + ty * ty);
-      if (tLen < Math.min(20 * s, projRange * 0.3)) continue;
-      tx /= tLen; ty /= tLen;
-      if (tx * ax * endSign + ty * ay * endSign < 0.5) continue;
-      var nx = -ty, ny = tx;
-      /* Largura real da faixa (todos os tons da mesma cor) e centro,
-         medidos no trecho visível, perto da ponta truncada. */
-      var widths = [], centers = [];
-      for (var sample = -1; sample <= 1; sample += 1) {
-        var baseX = innerX + tx * sample * 18 * s;
-        var baseY = innerY + ty * sample * 18 * s;
-        var scanR = Math.round(32 * s);
-        var bandAt = [];
-        for (var off = -scanR; off <= scanR; off += 1) {
-          var sx = Math.round(baseX + nx * off), sy = Math.round(baseY + ny * off);
-          bandAt.push(sx >= 0 && sx < w && sy >= 0 && sy < h &&
-            isBandPixel(sy * w + sx, c));
-        }
-        var seed = -1;
-        for (var so = 0; so <= scanR; so += 1) {
-          if (bandAt[scanR + so]) { seed = scanR + so; break; }
-          if (bandAt[scanR - so]) { seed = scanR - so; break; }
-        }
-        if (seed === -1) continue;
-        var lo = seed, hi = seed, gap = 0;
-        while (lo > 0) {
-          if (bandAt[lo - 1]) { lo -= 1; gap = 0; }
-          else if (gap < 2 && lo > 2 && bandAt[lo - 3]) { lo -= 1; gap += 1; }
-          else break;
-        }
-        gap = 0;
-        while (hi < bandAt.length - 1) {
-          if (bandAt[hi + 1]) { hi += 1; gap = 0; }
-          else if (gap < 2 && hi < bandAt.length - 3 && bandAt[hi + 3]) { hi += 1; gap += 1; }
-          else break;
-        }
-        widths.push(hi - lo + 1);
-        centers.push((lo + hi) / 2 - scanR);
-      }
-      if (widths.length === 0) continue;
-      widths.sort(function (a, b) { return a - b; });
-      centers.sort(function (a, b) { return a - b; });
-      var bandWidth = widths[(widths.length / 2) | 0];
-      var centerOff = centers[(centers.length / 2) | 0];
-      if (bandWidth < 5 * s || bandWidth > 38 * s) continue;
-      var startX = nearX + nx * centerOff;
-      var startY = nearY + ny * centerOff;
-      /* Caminha para fora da ponta seguindo a via, não em linha reta:
-         a faixa pode curvar, estar fragmentada em vários tons e só
-         depois sumir sob o nome escrito sobre ela até a borda (foi o
-         caso da rodovia inferior em print menor: a ponta visível
-         ficava longe do rótulo e o raio reto saía da via). A cada
-         passo, o centro é puxado para onde há faixa da mesma cor ou
-         área removida logo à frente; sem evidência à frente, segue
-         reto. Sucesso é sair do mapa ou a faixa reaparecer por um
-         trecho longo, sempre depois de atravessar escrita removida:
-         ponta que é só troca de tom, ou via que termina sem escrita,
-         não inventa desenho. */
-      var removedSteps = 0, bandRun = 0, otherRun = 0, lastRemoved = -1e9;
-      var seenRemoved = false, successEnd = -1;
-      var maxTrace = Math.round(1.25 * Math.max(w, h));
-      var stepOff = Math.max(1, bandWidth / 6);
-      var look = Math.max(8, 12 * s);
-      var steerR = Math.round(14 * s);
-      var pathX = [startX], pathY = [startY];
-      var pathNX = [nx], pathNY = [ny];
-      var pathRemoved = [false];
-      var cxp = startX, cyp = startY, dirx = tx, diry = ty;
-      var startAngle = Math.atan2(ty, tx);
-      for (var d = 1; d <= maxTrace; d += 1) {
-        var nnx = -diry, nny = dirx;
-        var bestOff = 0, bestScore = -1e9;
-        for (var off2 = -steerR; off2 <= steerR; off2 += 2) {
-          var score = 0, samples = 0;
-          for (var row = 0; row < 3; row += 1) {
-            var ahead = look * (0.5 + 0.5 * row);
-            var qcx = cxp + dirx * ahead + nnx * off2;
-            var qcy = cyp + diry * ahead + nny * off2;
-            for (var o3 = -bandWidth / 2; o3 <= bandWidth / 2; o3 += stepOff) {
-              var sx2 = Math.round(qcx + nnx * o3), sy2 = Math.round(qcy + nny * o3);
-              if (sx2 < 0 || sx2 >= w || sy2 < 0 || sy2 >= h) continue;
-              samples += 1;
-              /* Faixa manda na direção; área removida só guia onde a
-                 faixa sumiu sob a escrita, senão o caminho desvia
-                 para o pin/ícone vizinho em vez de seguir a via. */
-              if (remove[sy2 * w + sx2]) score += 0.4;
-              else if (isBandPixel(sy2 * w + sx2, c)) score += 3;
-            }
-          }
-          if (samples < 3) continue;
-          score = score / samples - 0.05 * Math.abs(off2);
-          if (score > bestScore) { bestScore = score; bestOff = off2; }
-        }
-        var shift = clamp(bestOff, -0.5, 0.5);
-        var mvx = dirx + nnx * shift, mvy = diry + nny * shift;
-        var mLen = Math.sqrt(mvx * mvx + mvy * mvy) || 1;
-        mvx /= mLen; mvy /= mLen;
-        cxp += mvx; cyp += mvy;
-        dirx = dirx * 0.92 + mvx * 0.08;
-        diry = diry * 0.92 + mvy * 0.08;
-        var dLen = Math.sqrt(dirx * dirx + diry * diry) || 1;
-        dirx /= dLen; diry /= dLen;
-        /* A via curva, mas não vira esquina sob a escrita: limita o
-           desvio total da direção inicial da ponta. */
-        var turn = Math.atan2(diry, dirx) - startAngle;
-        while (turn > Math.PI) turn -= 2 * Math.PI;
-        while (turn < -Math.PI) turn += 2 * Math.PI;
-        if (turn > 0.45 || turn < -0.45) {
-          var clampedAngle = startAngle + clamp(turn, -0.45, 0.45);
-          dirx = Math.cos(clampedAngle); diry = Math.sin(clampedAngle);
-        }
-        nnx = -diry; nny = dirx;
-        pathX.push(cxp); pathY.push(cyp);
-        pathNX.push(nnx); pathNY.push(nny);
-        pathRemoved.push(false);
-        if (cxp < -2 || cxp > w + 1 || cyp < -2 || cyp > h + 1) {
-          /* Rótulo encostado na borda é evidência de continuação até
-             ela: a escrita removida precisa chegar perto da borda,
-             não ter ficado para trás há muito caminho. */
-          if (seenRemoved && removedSteps >= 26 * s && d >= 42 * s &&
-              d - lastRemoved <= 70 * s) {
-            successEnd = pathX.length - 1;
-          }
+    return total > 0 ? removed / total : 0;
+  };
+  const edgeFracs = {
+    left: edgeRemoveFrac("left"),
+    right: edgeRemoveFrac("right"),
+    top: edgeRemoveFrac("top"),
+    bottom: edgeRemoveFrac("bottom")
+  };
+  for (let i = 0;i < clusters.length; i += 1) {
+    const a = clusters[i];
+    if (!a || a.thick < 3.2 * scale || a.thick > 11 * scale)
+      continue;
+    for (const sign of [1, -1]) {
+      const dx = a.dx * sign;
+      const dy = a.dy * sign;
+      let px = a.cx;
+      let py = a.cy;
+      let travelled = 0;
+      let maskedTravel = 0;
+      let corridorHits = 0;
+      let corridorSteps = 0;
+      let widthHits = 0;
+      let widthSteps = 0;
+      let openRun = 0;
+      let maxOpenRun = 0;
+      let reachedEdge = false;
+      while (travelled < edgeTravelCap) {
+        px += dx * 4;
+        py += dy * 4;
+        travelled += 4;
+        if (px < 2 || py < 2 || px > w - 3 || py > h - 3) {
+          reachedEdge = true;
           break;
         }
-        var removedCount = 0, bandCount = 0, sampleCount = 0;
-        for (var o2 = -bandWidth / 2; o2 <= bandWidth / 2; o2 += stepOff) {
-          var qx = Math.round(cxp + nnx * o2), qy = Math.round(cyp + nny * o2);
-          if (qx < 0 || qx >= w || qy < 0 || qy >= h) continue;
-          sampleCount += 1;
-          if (remove[qy * w + qx]) removedCount += 1;
-          else if (isBandPixel(qy * w + qx, c)) bandCount += 1;
-        }
-        if (sampleCount === 0) continue;
-        var removedFrac = removedCount / sampleCount;
-        var bandFrac = bandCount / sampleCount;
-        if (removedFrac >= 0.3) pathRemoved[pathRemoved.length - 1] = true;
-        if (bandFrac >= 0.55 && removedFrac < 0.3) {
-          bandRun += 1;
-          otherRun = 0;
-          if (seenRemoved && removedSteps >= 24 * s && bandRun >= 38 * s) {
-            successEnd = pathX.length - 1 - Math.round(38 * s);
+        corridorSteps += 1;
+        let corridorMasked = false;
+        for (const off of [-1, -0.5, 0, 0.5, 1]) {
+          const ox = Math.round(px - dy * off * a.thick);
+          const oy = Math.round(py + dx * off * a.thick);
+          if (ox >= 0 && oy >= 0 && ox < w && oy < h && remove[oy * w + ox]) {
+            corridorMasked = true;
             break;
           }
-        } else if (removedFrac >= 0.3) {
-          seenRemoved = true;
-          removedSteps += 1;
-          lastRemoved = d;
-          bandRun = 0;
-          otherRun = 0;
+        }
+        if (corridorMasked)
+          corridorHits += 1;
+        for (const off of [-90, -60, -30, 0, 30, 60, 90]) {
+          const ox = Math.round(px - dy * off * scale);
+          const oy = Math.round(py + dx * off * scale);
+          widthSteps += 1;
+          if (ox >= 0 && oy >= 0 && ox < w && oy < h && remove[oy * w + ox])
+            widthHits += 1;
+        }
+        if (remove[Math.round(py) * w + Math.round(px)]) {
+          maskedTravel += 4;
+          openRun = 0;
         } else {
-          otherRun += 1;
-          bandRun = 0;
-          /* No Leve, entre as letras do rótulo sobra fundo não
-             removido: atravessa esse vão sem desistir da via. */
-          if (otherRun > (seenRemoved ? 64 * s : 18 * s)) break;
+          openRun += 4;
+          if (openRun > maxOpenRun)
+            maxOpenRun = openRun;
         }
       }
-      if (successEnd < 0) continue;
-      /* Fragmentos da mesma via podem reconstruir o mesmo trecho com
-         caminhos levemente deslocados, virando banda dupla: se a
-         parte sob a escrita já foi reconstruída nesta passada, esta
-         ponta não pinta de novo. */
-      var removedPts = 0, coveredPts = 0;
-      var coverR = Math.max(4, Math.round(bandWidth * 1.6));
-      for (var pp = 0; pp <= successEnd; pp += 4) {
-        if (!pathRemoved[pp]) continue;
-        removedPts += 1;
-        var pcx0 = Math.round(pathX[pp]), pcy0 = Math.round(pathY[pp]);
-        var covered = false;
-        for (var oy = -coverR; oy <= coverR && !covered; oy += 2) {
-          for (var ox = -coverR; ox <= coverR; ox += 2) {
-            var qx2 = pcx0 + ox, qy2 = pcy0 + oy;
-            if (qx2 < 0 || qx2 >= w || qy2 < 0 || qy2 >= h) continue;
-            var qidx = qy2 * w + qx2;
-            if (!painted[qidx]) continue;
-            var pdr = px[qidx * 4] - c.r, pdg = px[qidx * 4 + 1] - c.g,
-                pdb = px[qidx * 4 + 2] - c.b;
-            if (pdr * pdr + pdg * pdg + pdb * pdb <= 225) { covered = true; break; }
+      if (!reachedEdge)
+        continue;
+      const edge = px <= 2 ? "left" : px >= w - 3 ? "right" : py <= 2 ? "top" : "bottom";
+      const alignToEdge = edge === "right" ? dx : edge === "left" ? -dx : edge === "bottom" ? dy : -dy;
+      if (alignToEdge < 0.5)
+        continue;
+      if (edgeFracs[edge] > 0.55)
+        continue;
+      const maskedFrac = maskedTravel / Math.max(1, travelled);
+      const corridorFrac = corridorSteps > 0 ? corridorHits / corridorSteps : 0;
+      let edgeMaskTouch = false;
+      const scan = Math.round(70 * scale);
+      if (edge === "left" || edge === "right") {
+        const xs = edge === "left" ? [0, 1, 2] : [w - 3, w - 2, w - 1];
+        for (let y = Math.max(0, Math.round(py) - scan);y <= Math.min(h - 1, Math.round(py) + scan) && !edgeMaskTouch; y += 1) {
+          for (const x of xs) {
+            if (remove[y * w + x]) {
+              edgeMaskTouch = true;
+              break;
+            }
           }
         }
-        if (covered) coveredPts += 1;
-      }
-      if (removedPts >= 5 && coveredPts / removedPts > 0.35) continue;
-      /* Reconstrói a faixa sob a escrita seguindo o caminho medido:
-         mesma cor e largura do trecho visível, ponta a ponta.
-         Desenho de outra estrutura que cruza a faixa é preservado. */
-      var half = bandWidth / 2 + 0.5;
-      for (var pd = 0; pd <= successEnd; pd += 1) {
-        var pcx = pathX[pd], pcy = pathY[pd];
-        var pnx = pathNX[pd], pny = pathNY[pd];
-        for (var po = -half; po <= half; po += 1) {
-          var rx = Math.round(pcx + pnx * po), ry = Math.round(pcy + pny * po);
-          if (rx < 0 || rx >= w || ry < 0 || ry >= h) continue;
-          var ridx = ry * w + rx;
-          var oc2 = comps[compId[ridx]];
-          if (oc2.structure && oc2.binStruct && !oc2.removed &&
-              compDist2(oc2, c) > 1764) continue;
-          px[ridx * 4] = c.r;
-          px[ridx * 4 + 1] = c.g;
-          px[ridx * 4 + 2] = c.b;
-          remove[ridx] = 0;
-          protect[ridx] = 1;
-          /* Faixa já tem a largura certa: fonte cara do
-             preenchimento, senão a cor dela alarga sobre o halo. */
-          sourceOk[ridx] = 1;
-          sourceCost[ridx] = 14;
-          binStructMask[ridx] = 1;
-          painted[ridx] = 1;
+      } else {
+        const ys = edge === "top" ? [0, 1, 2] : [h - 3, h - 2, h - 1];
+        for (let x = Math.max(0, Math.round(px) - scan);x <= Math.min(w - 1, Math.round(px) + scan) && !edgeMaskTouch; x += 1) {
+          for (const y of ys) {
+            if (remove[y * w + x]) {
+              edgeMaskTouch = true;
+              break;
+            }
+          }
         }
       }
+      const strongPath = maskedTravel >= 24 * scale && maskedFrac >= 0.5 && maxOpenRun <= 52 * scale;
+      const labelAtEdge = edgeMaskTouch && maskedTravel >= 20 * scale && maskedFrac >= 0.42 && corridorFrac >= 0.62 && maxOpenRun <= 110 * scale;
+      const corridorPath = edgeMaskTouch && corridorFrac >= 0.72 && maskedTravel >= 16 * scale && maxOpenRun <= 150 * scale;
+      if (!strongPath && !labelAtEdge && !corridorPath)
+        continue;
+      const avgWidthFrac = widthSteps > 0 ? widthHits / widthSteps : 0;
+      if (travelled > maxGap * 1.2 && avgWidthFrac > 0.62)
+        continue;
+      edgeCandidates.push({ a, px, py, dx, dy, edge, maskedFrac });
     }
+  }
+  edgeCandidates.sort((p, q) => q.maskedFrac - p.maskedFrac || q.a.count - p.a.count);
+  const paintedEdges = [];
+  for (const cand of edgeCandidates) {
+    const radius = radiusFor(cand.a);
+    if (corridorDuplicate(cand.a.cx, cand.a.cy, cand.px, cand.py, radius))
+      continue;
+    const duplicate = paintedEdges.some((done) => {
+      if (done.a.comp !== cand.a.comp || done.edge !== cand.edge)
+        return false;
+      const dot = done.dx * cand.dx + done.dy * cand.dy;
+      if (dot < 0.9)
+        return false;
+      return Math.hypot(cand.px - done.px, cand.py - done.py) < 100 * scale;
+    });
+    if (duplicate)
+      continue;
+    paintedEdges.push(cand);
+    paintSegment(cand.a.cx, cand.a.cy, cand.px, cand.py, radius, cand.a.r, cand.a.g, cand.a.b);
   }
 }
-
-function cleanPassPixels(px, w, h, t, shrink) {
-  var n = w * h;
-  var s = clamp(w / 900, 0.5, 1.15);
-  var analysis = analyzeMap(px, w, h, 0.07 * n);
-  var comps = analysis.comps, compId = analysis.compId;
-  var palette = buildPalette(analysis, w, h, s);
-  var D = (40 - 15 * t) * (shrink < 1 ? 0.94 : 1);       /* distância até a paleta */
-  var capArea = (0.008 + 0.028 * t) * n * shrink;        /* maior componente removível */
-  var darkLum = 138 + 36 * t;
-  var satThresh = 0.52 - 0.20 * t;
-  var adjThresh = 0.24 - 0.13 * t;
-  var i, c;
-  var palettePixels = 0;
-  for (i = 0; i < comps.length; i += 1) {
-    c = comps[i];
-    var best = 1e18;
-    for (var j = 0; j < palette.length; j += 1) {
-      var dr = c.r - palette[j].r, dg = c.g - palette[j].g, db = c.b - palette[j].b;
-      var d2 = dr * dr + dg * dg + db * db;
-      if (d2 < best) best = d2;
+function cleanMapPixels(data, w, h, intensity) {
+  const params = CLEAN_PARAMS[intensity];
+  const scale = Math.min(2.7, Math.max(0.72, w / 820));
+  const s2 = scale * scale;
+  const geoScale = Math.min(2.9, Math.max(scale, w / 820));
+  const geo2 = geoScale * geoScale;
+  const bins = new Map;
+  for (let i = 0;i < w * h; i += 4) {
+    const key = (data[i * 4] ?? 0) >> 4 << 8 | (data[i * 4 + 1] ?? 0) >> 4 << 4 | (data[i * 4 + 2] ?? 0) >> 4;
+    bins.set(key, (bins.get(key) ?? 0) + 1);
+  }
+  let bgKey = 0;
+  let bgCount = -1;
+  for (const [key, count] of bins) {
+    if (count > bgCount) {
+      bgCount = count;
+      bgKey = key;
     }
-    c.distPal = Math.sqrt(best);
-    c.isPalette = c.distPal <= D;
-    if (c.isPalette) palettePixels += c.area;
   }
-  var conservative = palettePixels / n < 0.55; /* imagem fora do padrão de mapa */
-  if (conservative) capArea *= 0.4;
-
-  /* 1) Remoção direta: componente compacto fora da paleta com cor de
-        escrita/pin/ícone (escura, saturada ou halo branco). */
-  for (i = 0; i < comps.length; i += 1) {
-    c = comps[i];
-    if (c.structure || c.isPalette || c.area > capArea) continue;
-    var dcw = c.maxX - c.minX + 1, dch = c.maxY - c.minY + 1;
-    var dMax = Math.max(dcw, dch);
-    if (c.binStruct && dMax >= 40 * s && c.area / dMax <= 14 * s) continue;
-    if (dMax >= 45 * s && c.area / dMax <= 8 * s &&
-        c.area / (dcw * dch) <= 0.6 && c.lum >= 105) continue;
-    var haloLike = c.mn >= 238 && c.sat <= 0.08;
-    if (c.lum <= darkLum) c.removed = true;
-    else if (c.sat >= satThresh && c.mx - c.mn >= 45 && (c.lum <= 190 || (c.sat >= 0.55 && dMax <= 110 * s && c.area <= capArea * 0.4))) c.removed = true;
-    else if (haloLike) c.removed = true;
-    else if (c.area <= 12 * s * s && (c.lum < 195 || c.sat > 0.3)) c.removed = true;
-  }
-
-  /* 2) Cascata por vizinhança: sombra, franja anti-alias, halo que é
-        cor da paleta (via branca) e disco de pin da cor da rodovia. */
-  var pairList = [];
-  for (i = 0; i < analysis.pairA.length; i += 1) {
-    var qa = analysis.pairA[i], qb = analysis.pairB[i];
-    var ca = comps[qa], cb = comps[qb];
-    if (!ca.structure && !cb.structure &&
-        ca.area <= capArea * 1.7 && cb.area <= capArea * 1.7) pairList.push([qa, qb]);
-  }
-  for (var iter = 0; iter < 8; iter += 1) {
-    for (i = 0; i < comps.length; i += 1) comps[i].removedBoundary = 0;
-    for (i = 0; i < pairList.length; i += 1) {
-      var pa = pairList[i][0], pb = pairList[i][1];
-      if (comps[pa].removed && !comps[pb].removed) comps[pb].removedBoundary += 1;
-      else if (comps[pb].removed && !comps[pa].removed) comps[pa].removedBoundary += 1;
+  let bgR = 0;
+  let bgG = 0;
+  let bgB = 0;
+  let bgN = 0;
+  for (let i = 0;i < w * h; i += 1) {
+    const r = data[i * 4] ?? 0;
+    const g = data[i * 4 + 1] ?? 0;
+    const b = data[i * 4 + 2] ?? 0;
+    const key = r >> 4 << 8 | g >> 4 << 4 | b >> 4;
+    if (key === bgKey) {
+      bgR += r;
+      bgG += g;
+      bgB += b;
+      bgN += 1;
     }
-    var changed = false;
-    for (i = 0; i < comps.length; i += 1) {
-      c = comps[i];
-      if (c.removed || c.structure || c.boundary === 0) continue;
-      var share = c.removedBoundary / c.boundary;
-      if (share === 0) continue;
-      var cw = c.maxX - c.minX + 1, ch = c.maxY - c.minY + 1;
-      var maxDim = Math.max(cw, ch), minDim = Math.min(cw, ch);
-      var thickness = c.area / maxDim;
-      var fill = c.area / (cw * ch);
-      var halo = c.mn >= 238 && c.sat <= 0.08;
-      var removeIt = false;
-      if (!c.isPalette) {
-        if (c.area <= capArea * 1.7) {
-          var lightDesat = c.lum > 190 && c.sat < 0.16 && !halo;
-          if (c.sat < 0.12 && c.lum >= 170 && c.lum < 235) removeIt = share >= 0.18;
-          else if (c.binStruct && maxDim >= 40 * s && thickness <= 14 * s) removeIt = share >= 0.7;
-          else if (maxDim >= 90 * s && thickness <= 30 * s && fill <= 0.55) removeIt = share >= 0.55;
-          else if (lightDesat) removeIt = share >= (c.lum > 238 && c.sat < 0.12 ? 0.2 : 0.3);
-          else removeIt = share >= adjThresh;
-        }
-      } else if (!conservative && c.area <= Math.min(capArea, 11000 * s * s)) {
-        if (c.sat < 0.12 && c.lum >= 170 && c.lum < 235 && share >= 0.18) { c.removed = true; changed = true; continue; }
-        if (c.binStruct && !halo && c.lum <= 240) { if (share >= 0.85) c.removed = true, changed = true; continue; }
-        var roadLike = maxDim / minDim >= 4 && thickness >= 9 * s &&
-          thickness <= 26 * s && fill >= 0.68;
-        if (share >= 0.65) removeIt = true;                    /* cercado pelo removido */
-        else if (halo && c.mn >= 251 && !roadLike && share >= 0.12) removeIt = true;
-        else if (!roadLike && c.lum > 240 && c.sat < 0.1 && c.distPal > 12 && share >= 0.18) removeIt = true;
-        else if (!halo && share >= 0.42) removeIt = true;
+  }
+  if (bgN > 0) {
+    bgR /= bgN;
+    bgG /= bgN;
+    bgB /= bgN;
+  }
+  const bgLum = (bgR + bgG + bgB) / 3;
+  const whiteLum = Math.max(238, bgLum + 13);
+  const dark = new Uint8Array(w * h);
+  const saturated = new Uint8Array(w * h);
+  const white = new Uint8Array(w * h);
+  const pureWhite = new Uint8Array(w * h);
+  const uiLight = new Uint8Array(w * h);
+  const pale = new Uint8Array(w * h);
+  const blue = new Uint8Array(w * h);
+  for (let i = 0;i < w * h; i += 1) {
+    const r = data[i * 4] ?? 0;
+    const g = data[i * 4 + 1] ?? 0;
+    const b = data[i * 4 + 2] ?? 0;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const lum = (r + g + b) / 3;
+    const sat = max - min;
+    if (lum < params.darkLum)
+      dark[i] = 1;
+    const landGreen = g > r + 16 && g > b + 10 && lum > 115 && sat < 115;
+    if (sat > params.satThresh && !landGreen)
+      saturated[i] = 1;
+    if (lum > whiteLum && sat < 27)
+      white[i] = 1;
+    if (lum > 251 && sat < 18)
+      pureWhite[i] = 1;
+    if (lum > 243 && sat < 25)
+      uiLight[i] = 1;
+    const bgDist = Math.hypot(r - bgR, g - bgG, b - bgB);
+    if (sat < 36 && lum >= 160 && lum <= 234 && bgDist > 24 && b >= g - 6)
+      pale[i] = 1;
+    if (b - r > 34 && sat > 34 && lum > 125)
+      blue[i] = 1;
+  }
+  const uiRemove = new Uint8Array(w * h);
+  const nearEdge = (info) => info.minX < w * 0.075 || info.maxX > w * 0.925 || info.minY < h * 0.06 || info.maxY > h * 0.94;
+  const uiFill = intensity === 1 ? 0.85 : intensity === 2 ? 0.72 : 0.66;
+  const uiBoxes = markComponents(uiLight, w, h, new Uint8Array(w * h), (info) => {
+    if (!nearEdge(info) || info.area > w * h * 0.38)
+      return false;
+    if (info.bw < 30 * scale || info.bh < 26 * scale)
+      return false;
+    const widePanel = info.bw > w * 0.42 && info.fill > uiFill;
+    const tallPanel = info.bh > h * 0.15 && info.fill > uiFill - 0.04 || info.bh > h * 0.1 && info.bw < w * 0.17 && info.fill > 0.68 && (info.minX < w * 0.08 || info.maxX > w * 0.92);
+    const roundButton = info.bw >= 34 * scale && info.bw <= 155 * scale && info.bh >= 34 * scale && info.bh <= 155 * scale && info.fill > 0.55;
+    const topBottomBar = (info.minY < h * 0.05 || info.maxY > h * 0.95) && info.bh <= 95 * scale && info.bw <= 460 * scale && info.fill > uiFill + 0.1;
+    return widePanel || tallPanel || roundButton || topBottomBar;
+  });
+  for (const box of uiBoxes) {
+    const padY = box.bh > h * 0.15 ? 68 * scale : 9;
+    fillRect(uiRemove, w, h, box.minX - 5, box.minY - padY, box.maxX + 5, box.maxY + 9);
+  }
+  const uiPills = markComponents(saturated, w, h, new Uint8Array(w * h), (info) => {
+    const nearTopBottom = info.maxY > h * 0.9 || info.minY < h * 0.1;
+    return nearTopBottom && info.fill > 0.76 && info.bw >= 70 * scale && info.bh >= 28 * scale && info.bh <= 100 * scale;
+  });
+  for (const box of uiPills) {
+    fillRect(uiRemove, w, h, box.minX - 5, box.minY - 6, box.maxX + 5, box.maxY + 6);
+  }
+  const uiButtons = markComponents(saturated, w, h, new Uint8Array(w * h), (info) => {
+    return nearEdge(info) && info.fill > 0.55 && info.bw >= 36 * scale && info.bw <= 130 * scale && info.bh >= 36 * scale && info.bh <= 130 * scale;
+  });
+  for (const box of uiButtons) {
+    fillRect(uiRemove, w, h, box.minX - 6, box.minY - 6, box.maxX + 6, box.maxY + 6);
+  }
+  {
+    let gap = 0;
+    let sheetTop = h;
+    for (let y = h - 1;y >= Math.floor(h * 0.5); y -= 1) {
+      let pure = 0;
+      for (let x = 0;x < w; x += 2) {
+        if (pureWhite[y * w + x])
+          pure += 1;
       }
-      if (removeIt) { c.removed = true; changed = true; }
-    }
-    if (!changed) break;
-  }
-
-  /* 3) Máscara + proteção das estruturas; dilatação come a franja sem
-        entrar em via/rio/demarcação nem em cor do desenho (exceto halo). */
-  var dom = null;
-  for (i = 0; i < palette.length; i += 1) {
-    if (!dom || palette[i].count > dom.count) dom = palette[i];
-  }
-  var remove = new Uint8Array(n);
-  var protect = new Uint8Array(n);
-  var sourceOk = new Uint8Array(n);
-  var sourceCost = new Uint8Array(n).fill(4);
-  var binStructMask = new Uint8Array(n);
-  var snapThinMask = new Uint8Array(n);
-  for (i = 0; i < n; i += 1) {
-    c = comps[compId[i]];
-    if (c.binStruct) {
-      binStructMask[i] = 1;
-      var ccw = c.maxX - c.minX + 1, cch = c.maxY - c.minY + 1;
-      var cdr = dom ? c.r - dom.r : 99, cdg = dom ? c.g - dom.g : 99, cdb = dom ? c.b - dom.b : 99;
-      if (dom && Math.max(ccw, cch) <= 130 * s && c.area / Math.max(ccw, cch) <= 7 * s &&
-          cdr * cdr + cdg * cdg + cdb * cdb <= 576) snapThinMask[i] = 1;
-    }
-    if (c.removed) remove[i] = 1;
-    else {
-      if (c.structure && c.area < 0.025 * n) protect[i] = 1;
-      if ((c.isPalette && c.distPal <= Math.max(14, D * 0.6)) ||
-          (c.structure && c.binStruct) ||
-          (c.area >= 3000 * s * s && c.lum > 185 && c.sat < 0.15)) sourceOk[i] = 1;
-      if (c.binStruct && dom) {
-        var sdr = c.r - dom.r, sdg = c.g - dom.g, sdb = c.b - dom.b;
-        if (sdr * sdr + sdg * sdg + sdb * sdb >= 900) {
-          var scw = c.maxX - c.minX + 1, sch = c.maxY - c.minY + 1;
-          sourceCost[i] = c.area / Math.max(scw, sch) >= 6 * s ? 1 : 2;
-        } else if (c.sat < 0.12 && c.lum < 235) sourceCost[i] = 6;
-      } else if (c.sat < 0.12 && c.lum < 235) sourceCost[i] = 6;
-    }
-  }
-  dilateRemoveProtected(remove, protect, w, h, t > 0.8 ? 2 : 1);
-  /* Cresce um pouco só sobre halo/franja perto do removido. */
-  var growR = Math.round((5 + 6 * t) * s);
-  var dist = new Int32Array(n).fill(-1);
-  var queue = new Int32Array(n);
-  var qHead = 0, qTail = 0;
-  for (i = 0; i < n; i += 1) if (remove[i]) { dist[i] = 0; queue[qTail] = i; qTail += 1; }
-  while (qHead < qTail) {
-    var cur = queue[qHead]; qHead += 1;
-    if (dist[cur] >= growR) continue;
-    var cx = cur % w, cy = (cur / w) | 0;
-    var nb = [cx > 0 ? cur - 1 : -1, cx < w - 1 ? cur + 1 : -1,
-              cy > 0 ? cur - w : -1, cy < h - 1 ? cur + w : -1];
-    for (var k = 0; k < 4; k += 1) {
-      var m = nb[k];
-      if (m < 0 || dist[m] !== -1 || protect[m]) continue;
-      var mc = comps[compId[m]];
-      if (mc.binStruct && !mc.isPalette) continue;
-      var mHalo = mc.mn >= 238 && mc.sat <= 0.08;
-      var mFringe = mc.lum > 240 && mc.sat < 0.1 && mc.distPal > 10;
-      var mGrey = mc.sat < 0.12 && mc.lum >= 170 && mc.lum < 235 && !mc.structure;
-      if (!mHalo && !mFringe && !mGrey && mc.isPalette) continue;
-      if (!mHalo && !mFringe && !mGrey && (mc.distPal > 1.25 * D || mc.lum <= 190)) continue;
-      dist[m] = dist[cur] + 1;
-      remove[m] = 1;
-      queue[qTail] = m; qTail += 1;
-    }
-  }
-  /* Halo branco fundido com via branca: come mais fundo só no halo. */
-  var haloR = Math.round(14 * s);
-  dist.fill(-1); qHead = 0; qTail = 0;
-  for (i = 0; i < n; i += 1) if (remove[i]) { dist[i] = 0; queue[qTail] = i; qTail += 1; }
-  while (qHead < qTail) {
-    var hcur = queue[qHead]; qHead += 1;
-    if (dist[hcur] >= haloR) continue;
-    var hcx = hcur % w, hcy = (hcur / w) | 0;
-    var hnb = [hcx > 0 ? hcur - 1 : -1, hcx < w - 1 ? hcur + 1 : -1,
-               hcy > 0 ? hcur - w : -1, hcy < h - 1 ? hcur + w : -1];
-    for (var hk = 0; hk < 4; hk += 1) {
-      var hm = hnb[hk];
-      if (hm < 0 || dist[hm] !== -1 || protect[hm]) continue;
-      var hmc = comps[compId[hm]];
-      if (!(hmc.mn >= 252 && hmc.sat <= 0.05)) continue;
-      dist[hm] = dist[hcur] + 1;
-      remove[hm] = 1;
-      queue[qTail] = hm; qTail += 1;
-    }
-  }
-  fillSmallHoles(remove, sourceOk, w, h, (1600 + 5200 * t) * s * s);
-  /* Via clara coberta pelo nome sobre ela: reconstrói a faixa por
-     baixo da escrita antes de preencher, senão sobra só o trecho
-     visível e as pontas viram fundo. */
-  reconnectCoveredBands(px, w, h, remove, protect, sourceOk, sourceCost,
-    binStructMask, comps, compId, dom, s);
-  /* Quem virou remoção não é fonte de preenchimento. */
-  for (i = 0; i < n; i += 1) if (remove[i]) sourceOk[i] = 0;
-  inpaintPixels(px, w, h, remove, sourceOk, sourceCost);
-  /* Fundo dominante chapado: some o ruído JPEG e a silhueta da franja. */
-  if (dom && dom.count / n >= 0.25) {
-    var domMn = Math.min(dom.r, dom.g, dom.b);
-    /* Perto do removido, sombra/franja/preenchimento pálido vira fundo. */
-    var nearDist = new Int32Array(n).fill(-1);
-    var nq = new Int32Array(n);
-    var nHead = 0, nTail = 0;
-    for (i = 0; i < n; i += 1) if (remove[i]) { nearDist[i] = 0; nq[nTail] = i; nTail += 1; }
-    var nearR = Math.round(16 * s);
-    while (nHead < nTail) {
-      var ncur = nq[nHead]; nHead += 1;
-      if (nearDist[ncur] >= nearR) continue;
-      var ncx = ncur % w, ncy = (ncur / w) | 0;
-      var nnb = [ncx > 0 ? ncur - 1 : -1, ncx < w - 1 ? ncur + 1 : -1,
-                 ncy > 0 ? ncur - w : -1, ncy < h - 1 ? ncur + w : -1];
-      for (var nk = 0; nk < 4; nk += 1) {
-        var nm = nnb[nk];
-        if (nm >= 0 && nearDist[nm] === -1) {
-          nearDist[nm] = nearDist[ncur] + 1; nq[nTail] = nm; nTail += 1;
-        }
+      const frac = pure / Math.ceil(w / 2);
+      if (frac > 0.72) {
+        sheetTop = y;
+        gap = 0;
+      } else {
+        gap += 1;
+        if (gap > 98 * scale && sheetTop < h)
+          break;
+        if (sheetTop === h && gap > 95 * scale)
+          break;
       }
     }
-    for (i = 0; i < n; i += 1) {
-      if (binStructMask[i] && !snapThinMask[i]) continue; /* cor de via/rio fica */
-      var ddr = px[i * 4] - dom.r, ddg = px[i * 4 + 1] - dom.g, ddb = px[i * 4 + 2] - dom.b;
-      var dd2 = ddr * ddr + ddg * ddg + ddb * ddb;
-      var snap = dd2 <= 196 && !binStructMask[i];
-      if (!snap && binStructMask[i] && nearDist[i] !== -1 && nearDist[i] <= 6 && dd2 <= 1156) {
-        var tr = px[i * 4], tg = px[i * 4 + 1], tb = px[i * 4 + 2];
-        var tMx = Math.max(tr, tg, tb), tMn = Math.min(tr, tg, tb);
-        var tLum = 0.299 * tr + 0.587 * tg + 0.114 * tb;
-        snap = (tMx === 0 ? 0 : (tMx - tMn) / tMx) < 0.18 && tLum > 190;
-      }
-      if (!snap && !binStructMask[i] && nearDist[i] !== -1 && dd2 <= 1600) {
-        var pr = px[i * 4], pg = px[i * 4 + 1], pb = px[i * 4 + 2];
-        var pMx = Math.max(pr, pg, pb), pMn = Math.min(pr, pg, pb);
-        var pLum = 0.299 * pr + 0.587 * pg + 0.114 * pb;
-        var pSat = pMx === 0 ? 0 : (pMx - pMn) / pMx;
-        snap = pSat < 0.22 && pLum > 165 && !(pMn >= 248 && domMn < 240);
-      }
-      if (snap) {
-        px[i * 4] = dom.r; px[i * 4 + 1] = dom.g; px[i * 4 + 2] = dom.b;
-      }
+    const sheetHeight = h - sheetTop;
+    if (sheetTop < h && sheetHeight > h * 0.08 && sheetHeight < h * 0.42) {
+      fillRect(uiRemove, w, h, 0, sheetTop - 4, w - 1, h - 1);
     }
   }
+  const protectedMask = new Uint8Array(w * h);
+  const longLine = (info) => Math.max(info.bw, info.bh) > 190 * scale && Math.min(info.bw, info.bh) > 85 * scale && info.fill < 0.32 && info.area > 2200 * s2;
+  const roadBand = (info) => {
+    const long = Math.max(info.bw, info.bh);
+    const short = Math.min(info.bw, info.bh);
+    return long > 260 * scale && short >= 7 * scale && short <= 68 * scale && info.fill > 0.56 && info.area > 2000 * s2;
+  };
+  const inkAll = new Uint8Array(w * h);
+  for (let i = 0;i < w * h; i += 1) {
+    const r = data[i * 4] ?? 0;
+    const g = data[i * 4 + 1] ?? 0;
+    const b = data[i * 4 + 2] ?? 0;
+    const lum = (r + g + b) / 3;
+    const sat = Math.max(r, g, b) - Math.min(r, g, b);
+    const landGreen = g > r + 16 && g > b + 10 && lum > 115 && sat < 115;
+    const shadowLike = sat < 34 && lum > 118 && lum < 208 && g >= b - 2 && b - r < 28;
+    inkAll[i] = !shadowLike && (lum < 192 || sat > 42 && !landGreen) ? 1 : 0;
+  }
+  markComponents(inkAll, w, h, protectedMask, (info) => {
+    return info.area <= 7500 * s2 && (longLine(info) || roadBand(info));
+  });
+  for (const mask of [saturated, white]) {
+    markComponents(mask, w, h, protectedMask, (info) => {
+      return longLine(info) || roadBand(info) || info.area > 15000 * s2 || Math.max(info.bw, info.bh) > 190 * scale && info.area > 7500 * s2 && info.fill > 0.42;
+    });
+  }
+  for (const mask of [pale, blue]) {
+    markComponents(mask, w, h, protectedMask, (info) => {
+      if (info.area > 6500 * geo2)
+        return false;
+      const long = Math.max(info.bw, info.bh);
+      const short = Math.min(info.bw, info.bh);
+      const longLineGeo = long > 190 * geoScale && short > 85 * geoScale && info.fill < 0.32 && info.area > 2200 * geo2;
+      const roadBandGeo = long > 260 * geoScale && short >= 7 * geoScale && short <= 68 * geoScale && info.fill > 0.56 && info.area > 2000 * geo2;
+      return longLineGeo || roadBandGeo || info.area > 15000 * geo2 || Math.max(info.bw, info.bh) > 260 * geoScale && info.area > 700 * geo2 && info.fill < 0.4 || Math.max(info.bw, info.bh) > 115 * geoScale && Math.min(info.bw, info.bh) > 65 * geoScale && info.area > 450 * geo2 && info.fill < 0.32 || Math.max(info.bw, info.bh) > 150 * geoScale && Math.min(info.bw, info.bh) >= 7 * geoScale && Math.min(info.bw, info.bh) <= 68 * geoScale && info.area > 900 * geo2 && info.fill > 0.35;
+    });
+  }
+  for (let i = 0;i < w * h; i += 1) {
+    if (uiRemove[i])
+      protectedMask[i] = 0;
+  }
+  const darkCand = new Uint8Array(w * h);
+  const satCand = new Uint8Array(w * h);
+  const whiteCand = new Uint8Array(w * h);
+  for (let i = 0;i < w * h; i += 1) {
+    if (protectedMask[i] || uiRemove[i])
+      continue;
+    darkCand[i] = dark[i] ?? 0;
+    satCand[i] = saturated[i] ?? 0;
+    whiteCand[i] = white[i] ?? 0;
+  }
+  let remove = new Uint8Array(w * h);
+  const roadChunk = (info) => info.maxThick > Math.max(6.5, 5.8 * scale) && info.fill < 0.5 && Math.max(info.bw, info.bh) > 55 * scale || info.maxThick > 11 * scale && info.fill < 0.66 && Math.max(info.bw, info.bh) > 125 * scale || Math.max(info.bw, info.bh) > 260 * scale && info.fill < 0.22 && info.area > 450 * s2;
+  markComponents(darkCand, w, h, remove, (info) => {
+    if (roadChunk(info))
+      return false;
+    const compact = info.bw <= params.maxDim * scale && info.bh <= params.maxDim * scale && info.area <= params.maxArea * s2;
+    const textLine = info.bh >= 13 * scale && info.bh <= 68 * scale && info.bw <= 380 * scale && info.area <= params.maxArea * 1.5 * s2 && info.fill < 0.82;
+    const diagonalText = info.bw <= 195 * scale && info.bh <= 290 * scale && info.area <= params.maxArea * 1.3 * s2 && info.fill < 0.32;
+    return compact || textLine || diagonalText;
+  }, false, true);
+  markComponents(satCand, w, h, remove, (info) => {
+    if (roadChunk(info))
+      return false;
+    const compact = info.bw <= params.maxDim * 1.15 * scale && info.bh <= params.maxDim * 1.65 * scale && info.area <= params.maxArea * 1.6 * s2;
+    const textLine = info.bh >= 13 * scale && info.bh <= 72 * scale && info.bw <= 320 * scale && info.area <= params.maxArea * 1.5 * s2 && info.fill < 0.82;
+    const diagonalText = info.bw <= 195 * scale && info.bh <= 290 * scale && info.area <= params.maxArea * 1.3 * s2 && info.fill < 0.32;
+    return compact || textLine || diagonalText;
+  }, false, true);
+  markComponents(whiteCand, w, h, remove, (info) => {
+    const compact = info.bw <= 175 * scale && info.bh <= params.whiteH * scale && info.area <= params.whiteArea * s2 && info.fill < 0.93;
+    const iconDisc = info.bw <= 115 * scale && info.bh <= 135 * scale && info.area <= params.whiteArea * s2;
+    const haloLine = info.bh >= 13 * scale && info.bh <= 76 * scale && info.bw <= 440 * scale && info.area <= params.whiteArea * 1.35 * s2 && info.fill < 0.56;
+    return compact || iconDisc || haloLine;
+  });
+  for (let i = 0;i < w * h; i += 1) {
+    if (uiRemove[i])
+      remove[i] = 1;
+    else if (protectedMask[i])
+      remove[i] = 0;
+  }
+  {
+    const pureCandidates = new Uint8Array(w * h);
+    markComponents(pureWhite, w, h, pureCandidates, (info) => {
+      const compact = info.bw <= 175 * scale && info.bh <= params.whiteH * scale && info.area <= params.whiteArea * s2 && info.fill < 0.95;
+      const iconDisc = info.bw <= 120 * scale && info.bh <= 140 * scale && info.area <= params.whiteArea * s2;
+      const haloLine = info.bh >= 13 * scale && info.bh <= 80 * scale && info.bw <= 460 * scale && info.area <= params.whiteArea * 1.35 * s2 && info.fill < 0.58;
+      return compact || iconDisc || haloLine;
+    }, false);
+    const nearInk = dilateProtected(remove, w, h, 3, new Uint8Array(w * h));
+    const { labels, stats } = labelComponents(pureCandidates, w, h, false);
+    const touchInk = new Uint8Array(stats.count);
+    for (let idx = 0;idx < w * h; idx += 1) {
+      const label = labels[idx] ?? -1;
+      if (label >= 0 && nearInk[idx])
+        touchInk[label] = 1;
+    }
+    const acceptedPure = new Uint8Array(w * h);
+    for (let idx = 0;idx < w * h; idx += 1) {
+      const label = labels[idx] ?? -1;
+      if (label < 0)
+        continue;
+      const info = compInfo(stats, label);
+      const glyphLike = info.area <= 1000 * s2 && info.fill < 0.72;
+      if (touchInk[label] || glyphLike)
+        acceptedPure[idx] = 1;
+    }
+    const expandedPure = dilateProtected(acceptedPure, w, h, Math.round(3 * scale), protectedMask);
+    for (let i = 0;i < w * h; i += 1) {
+      if (expandedPure[i])
+        remove[i] = 1;
+    }
+  }
+  const ink = new Uint8Array(w * h);
+  for (let i = 0;i < w * h; i += 1)
+    ink[i] = dark[i] || saturated[i] ? 1 : 0;
+  markThickDiscs(data, ink, w, h, remove, scale, intensity === 1 ? 13 : intensity === 2 ? 10.5 : 9.5);
+  remove = dilateProtected(remove, w, h, Math.max(1, Math.round(params.dilate * scale)), protectedMask);
+  expandIntoHalo(data, w, h, remove, protectedMask, Math.round(params.halo * scale), Math.round((params.halo + 20) * scale), bgLum);
+  const kept = new Uint8Array(w * h);
+  for (let i = 0;i < w * h; i += 1)
+    kept[i] = remove[i] ? 0 : 1;
+  const holes = labelComponents(kept, w, h, false);
+  const holeLimit = (intensity === 1 ? 1800 : 3000) * s2;
+  const holeCandidate = new Uint8Array(holes.stats.count);
+  for (let i = 0;i < holes.stats.count; i += 1) {
+    if (!holes.stats.touchesBorder[i] && (holes.stats.area[i] ?? 0) <= holeLimit) {
+      holeCandidate[i] = 1;
+    }
+  }
+  const holeLum = new Float64Array(holes.stats.count);
+  const holeSat = new Float64Array(holes.stats.count);
+  for (let idx = 0;idx < w * h; idx += 1) {
+    const label = holes.labels[idx] ?? -1;
+    if (label < 0 || !holeCandidate[label])
+      continue;
+    const r = data[idx * 4] ?? 0;
+    const g = data[idx * 4 + 1] ?? 0;
+    const b = data[idx * 4 + 2] ?? 0;
+    holeLum[label] = (holeLum[label] ?? 0) + (r + g + b) / 3;
+    holeSat[label] = (holeSat[label] ?? 0) + (Math.max(r, g, b) - Math.min(r, g, b));
+  }
+  for (let idx = 0;idx < w * h; idx += 1) {
+    const label = holes.labels[idx] ?? -1;
+    if (label < 0 || !holeCandidate[label] || protectedMask[idx])
+      continue;
+    const area = Math.max(1, holes.stats.area[label] ?? 1);
+    const meanLum = (holeLum[label] ?? 0) / area;
+    const meanSat = (holeSat[label] ?? 0) / area;
+    if (meanLum > 218 || meanSat > 55)
+      remove[idx] = 1;
+  }
+  inpaintDiffusion(data, w, h, remove);
+  const structure = new Uint8Array(w * h);
+  for (let i = 0;i < w * h; i += 1) {
+    structure[i] = !remove[i] && (inkAll[i] || pale[i] || blue[i]) ? 1 : 0;
+  }
+  bridgeStructures(data, w, h, remove, structure, geoScale);
 }
-
-function cleanMapPixels(px, w, h, intensity) {
-  var t = clamp(intensity, 0, 1);
-  var passes = t > 0.8 ? 3 : 2;
-  for (var pass = 0; pass < passes; pass += 1) {
-    cleanPassPixels(px, w, h, pass === 0 ? t : t * 0.92, pass === 0 ? 1 : 0.85);
+function retouchPixels(data, w, h, strokes, radius) {
+  const remove = new Uint8Array(w * h);
+  const stamp = (cx, cy) => {
+    const r = Math.max(2, radius);
+    const x0 = Math.max(0, Math.floor(cx - r));
+    const x1 = Math.min(w - 1, Math.ceil(cx + r));
+    const y0 = Math.max(0, Math.floor(cy - r));
+    const y1 = Math.min(h - 1, Math.ceil(cy + r));
+    for (let y = y0;y <= y1; y += 1) {
+      for (let x = x0;x <= x1; x += 1) {
+        if (Math.hypot(x - cx, y - cy) <= r)
+          remove[y * w + x] = 1;
+      }
+    }
+  };
+  for (const stroke of strokes) {
+    let previous = null;
+    for (const point of stroke.points) {
+      if (previous) {
+        const distance = Math.hypot(point.x - previous.x, point.y - previous.y);
+        const steps = Math.max(1, Math.ceil(distance / Math.max(2, radius / 2)));
+        for (let i = 1;i <= steps; i += 1) {
+          stamp(previous.x + (point.x - previous.x) * i / steps, previous.y + (point.y - previous.y) * i / steps);
+        }
+      } else {
+        stamp(point.x, point.y);
+      }
+      previous = point;
+    }
   }
+  inpaintDiffusion(data, w, h, remove);
 }
 
 function cleanMapCanvas(source, intensity) {
-  var maxSide = 1100;
-  var scale = Math.min(1, maxSide / Math.max(source.width, source.height));
-  var w = Math.max(1, Math.round(source.width * scale));
-  var h = Math.max(1, Math.round(source.height * scale));
+  /* Análise ampliada: ao enviar a imagem, ela é analisada ampliada
+     para fazer os ajustes — print com lado maior abaixo de 1600px é
+     ampliado (até 2x) antes da limpeza, nunca reduzido, porque a
+     redução fragmentava a via clara nas pontas sob o nome. Print
+     muito grande é contido em 1800px no lado maior para não pesar
+     no celular. Suavização alta na ampliação, igual ao aplicativo
+     interno. */
+  var maxSide = Math.max(source.width, source.height);
+  var ratio = maxSide < 1600 ? Math.min(2, 1600 / maxSide) : Math.min(1, 1800 / maxSide);
+  var w = Math.max(1, Math.round(source.width * ratio));
+  var h = Math.max(1, Math.round(source.height * ratio));
   var canvas = document.createElement("canvas");
   canvas.width = w; canvas.height = h;
-  var ctx = canvas.getContext("2d");
+  var ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(source, 0, 0, w, h);
   var image = ctx.getImageData(0, 0, w, h);
-  cleanMapPixels(image.data, w, h, intensity);
+  var level = intensity <= 0.45 ? 1 : intensity <= 0.8 ? 2 : 3;
+  cleanMapPixels(image.data, w, h, level);
   ctx.putImageData(image, 0, 0);
   return canvas;
 }
 
 /* Pincel manual "apagar" da Etapa 1: apaga a área pintada sobre o
-   mapa limpo preenchendo com a cor do entorno, igual à limpeza. */
+   mapa limpo preenchendo com a cor do entorno, com a mesma difusão
+   da limpeza automática. */
 function eraseMaskOnCanvas(canvas, maskCanvas) {
   var w = canvas.width, h = canvas.height;
-  var ctx = canvas.getContext("2d");
+  var ctx = canvas.getContext("2d", { willReadFrequently: true });
   var image = ctx.getImageData(0, 0, w, h);
-  var maskCtx = maskCanvas.getContext("2d");
+  var maskCtx = maskCanvas.getContext("2d", { willReadFrequently: true });
   var maskData = maskCtx.getImageData(0, 0, maskCanvas.width, maskCanvas.height).data;
-  var n = w * h;
-  var remove = new Uint8Array(n);
+  var remove = new Uint8Array(w * h);
   var mw = maskCanvas.width, mh = maskCanvas.height;
   for (var y = 0; y < h; y += 1) {
     var my = Math.min(mh - 1, Math.floor((y / h) * mh));
@@ -2553,44 +2972,7 @@ function eraseMaskOnCanvas(canvas, maskCanvas) {
       if (maskData[(my * mw + mx) * 4 + 3] > 10) remove[y * w + x] = 1;
     }
   }
-  /* Preenche só com cores do desenho (paleta), igual à limpeza. */
-  var s = clamp(w / 900, 0.5, 1.15);
-  var analysis = analyzeMap(image.data, w, h, 0.07 * n);
-  var palette = buildPalette(analysis, w, h, s);
-  var dom = null;
-  for (var i = 0; i < palette.length; i += 1) {
-    if (!dom || palette[i].count > dom.count) dom = palette[i];
-  }
-  var comps = analysis.comps, compId = analysis.compId;
-  for (i = 0; i < comps.length; i += 1) {
-    var c = comps[i];
-    var best = 1e18;
-    for (var j = 0; j < palette.length; j += 1) {
-      var dr = c.r - palette[j].r, dg = c.g - palette[j].g, db = c.b - palette[j].b;
-      var d2 = dr * dr + dg * dg + db * db;
-      if (d2 < best) best = d2;
-    }
-    c.distPal = Math.sqrt(best);
-    c.isPalette = c.distPal <= 32;
-  }
-  var protect = new Uint8Array(n);
-  var sourceOk = new Uint8Array(n);
-  var sourceCost = new Uint8Array(n).fill(4);
-  for (i = 0; i < n; i += 1) {
-    c = comps[compId[i]];
-    if (c.structure && c.area < 0.025 * n) protect[i] = 1;
-    if ((c.isPalette && c.distPal <= 19) || (c.structure && c.binStruct)) sourceOk[i] = 1;
-    if (c.binStruct && dom) {
-      var sdr = c.r - dom.r, sdg = c.g - dom.g, sdb = c.b - dom.b;
-      if (sdr * sdr + sdg * sdg + sdb * sdb >= 900) {
-        var scw = c.maxX - c.minX + 1, sch = c.maxY - c.minY + 1;
-        sourceCost[i] = c.area / Math.max(scw, sch) >= 6 * s ? 1 : 2;
-      } else if (c.sat < 0.12 && c.lum < 235) sourceCost[i] = 6;
-    } else if (c.sat < 0.12 && c.lum < 235) sourceCost[i] = 6;
-  }
-  dilateRemoveProtected(remove, protect, w, h, 1);
-  for (i = 0; i < n; i += 1) if (remove[i]) sourceOk[i] = 0;
-  inpaintPixels(image.data, w, h, remove, sourceOk, sourceCost);
+  inpaintDiffusion(image.data, w, h, remove);
   ctx.putImageData(image, 0, 0);
   return canvas;
 }
@@ -2877,7 +3259,8 @@ function renderWorkflow() {
     html += '<p class="small" style="margin:0.6rem 0 0"><strong>Etapa 1 — Limpeza do mapa: só desenho e cores.</strong> ' +
       (E.cleaning ? "Limpando o print…" :
         "O depois deve ficar sem nenhuma escrita, pin, ponto de referência, ícone ou legenda — só vias, quarteirões, " +
-        "verde, rios e demarcação, nas cores do print. Confira com o zoom da prévia; se sobrar alguma letra ou ícone, " +
+        "verde, rios e demarcação, nas cores do print. A análise é feita com o print ampliado, para preservar as vias " +
+        "até as bordas. Confira com o zoom da prévia; se sobrar alguma letra ou ícone, " +
         "suba a intensidade ou apague com o pincel. Se apagar desenho demais, desça a intensidade.") + "</p>";
     if (original) {
       html += '<div class="row" style="margin-top:0.6rem" role="group" aria-label="Zoom da prévia antes e depois">' +
@@ -3433,7 +3816,7 @@ function uploadReference(file) {
   var url = URL.createObjectURL(file);
   var img = new Image();
   img.onload = function () {
-    var maxSide = 1200;
+    var maxSide = 2000; /* preserva a resolução original do print */
     var scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
     var canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round((img.naturalWidth || 3) * scale));
