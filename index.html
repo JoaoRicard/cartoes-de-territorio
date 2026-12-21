@@ -4633,16 +4633,19 @@ function setWorkflowStage(stage, extra) {
 }
 
 /* Presets equivalentes aos temas do Styling Wizard do Google Maps,
-   aplicados sem chave de API: cores do cartão + recoloração do mapa limpo. */
+   aplicados sem chave de API: cores do cartão + segmentação/recoloração
+   do mapa limpo. O primeiro é o modelo padrão da Etapa 3: fundo
+   verde-claro, quarteirões em laranja vivo, ruas finas pretas,
+   rodovia larga cinza-azulada com borda preta e rio azul. */
 var STYLE_PRESETS = [
-  { name: "Modelo verde e laranja", bg: "#cfe8c9", area: "#f7b267", road: "#111111", water: "#aad3df", park: "#a9d6a5" },
-  { name: "Limpo sem rótulos", bg: "#f5f5f5", area: "#f7b267", road: "#383838", water: "#aad3df", park: "#c8e6c9", labelsOff: true },
-  { name: "Vias pretas sobre fundo claro", bg: "#ffffff", area: "#fde68a", road: "#000000", water: "#bfdbfe", park: "#bbf7d0" },
-  { name: "Branco e laranja", bg: "#ffffff", area: "#f7b267", road: "#111111", water: "#aad3df", park: "#c8e6c9" },
-  { name: "Verde claro e amarelo", bg: "#dff2d0", area: "#fde68a", road: "#1e4d2e", water: "#93c5fd", park: "#86efac" },
-  { name: "Areia e vermelho suave", bg: "#fdf6d8", area: "#fca5a5", road: "#5b4636", water: "#a8c3bc", park: "#b5c99a" },
-  { name: "Retrô sépia", bg: "#ebe3cd", area: "#d9a05b", road: "#5b4636", water: "#a8c3bc", park: "#b5c99a" },
-  { name: "Azul e verde (água e parques)", bg: "#e8f4f8", area: "#fca5a5", road: "#334155", water: "#7dd3fc", park: "#86efac" }
+  { name: "Modelo verde e laranja", bg: "#d4f1d2", area: "#ff8925", road: "#111111", water: "#6fa8c8", park: "#a9dba0", highway: "#93a8b8" },
+  { name: "Limpo sem rótulos", bg: "#f5f5f5", area: "#f7b267", road: "#383838", water: "#aad3df", park: "#c8e6c9", highway: "#9db3c4", labelsOff: true },
+  { name: "Vias pretas sobre fundo claro", bg: "#ffffff", area: "#fde68a", road: "#000000", water: "#bfdbfe", park: "#bbf7d0", highway: "#93a8b8" },
+  { name: "Branco e laranja", bg: "#ffffff", area: "#f7b267", road: "#111111", water: "#aad3df", park: "#c8e6c9", highway: "#93a8b8" },
+  { name: "Verde claro e amarelo", bg: "#dff2d0", area: "#fde68a", road: "#1e4d2e", water: "#93c5fd", park: "#86efac", highway: "#93b3a4" },
+  { name: "Areia e vermelho suave", bg: "#fdf6d8", area: "#fca5a5", road: "#5b4636", water: "#a8c3bc", park: "#b5c99a", highway: "#b8a88f" },
+  { name: "Retrô sépia", bg: "#ebe3cd", area: "#d9a05b", road: "#5b4636", water: "#a8c3bc", park: "#b5c99a", highway: "#a89a7d" },
+  { name: "Azul e verde (água e parques)", bg: "#e8f4f8", area: "#fca5a5", road: "#334155", water: "#7dd3fc", park: "#86efac", highway: "#7fa8c4" }
 ];
 
 function hexToRgb(hex) {
@@ -4651,30 +4654,192 @@ function hexToRgb(hex) {
   var v = parseInt(m[1], 16);
   return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
 }
-/* Recolore o mapa limpo no espírito do Styling Wizard: água, verde,
-   vias (brancas/rodovias) e fundo recebem as cores do estilo. */
-function recolorMapCanvas(canvas, style) {
-  var ctx = canvas.getContext("2d");
-  var image = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  var px = image.data;
-  var bg = hexToRgb(style.bg), road = hexToRgb(style.road);
-  var water = hexToRgb(style.water), park = hexToRgb(style.park);
-  for (var i = 0; i < px.length; i += 4) {
-    var r = px[i], g = px[i + 1], b = px[i + 2];
-    var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-    var sat = mx === 0 ? 0 : (mx - mn) / mx;
-    var target = null, amount = 0;
-    if (water && b > r + 12 && b >= g - 6 && sat > 0.07) { target = water; amount = 0.85; }
-    else if (park && g > r + 10 && g > b + 5) { target = park; amount = 0.8; }
-    else if (road && mn > 247 && sat < 0.1) { target = road; amount = 0.92; }
-    else if (road && sat > 0.28 && r > g && g > b) { target = road; amount = 0.75; }
-    else if (bg) { target = bg; amount = 0.32; }
-    if (target) {
-      px[i] = r * (1 - amount) + target[0] * amount;
-      px[i + 1] = g * (1 - amount) + target[1] * amount;
-      px[i + 2] = b * (1 - amount) + target[2] * amount;
-    }
+function blendRgb(a,b,t){return[a[0]*(1-t)+b[0]*t,a[1]*(1-t)+b[1]*t,a[2]*(1-t)+b[2]*t];}
+
+/* Segmenta o mapa limpo (Etapa 1) e repinta chapado, sem inventar
+   rua: classifica água, área quente (quarteirão/território laranja),
+   verde, via neutra cinza/branca e linha escura; separa rodovia
+   laranja/amarela (faixa longa e fina) de quarteirão laranja
+   (bloco espesso); rotula a terra separada por vias+rio e pinta
+   de área os quarteirões cercados pela malha de ruas (ou já
+   laranjas/construídos no print), de fundo o campo aberto e de
+   parque o verde escuro. Via fina fica preta; via larga ganha
+   miolo cinza-azulado com borda preta pela distância até a margem.
+   No preset modelo isso entrega fundo verde-claro, quarteirões em
+   laranja vivo, ruas pretas nítidas, rodovia cinza-azulada com
+   borda preta e rio azul — o visual esperado da Etapa 3. */
+function recolorPixels(px,w,h,style){
+  var total=w*h, minDim=Math.min(w,h), maxDim=Math.max(w,h);
+  var bg=hexToRgb(style.bg)||[212,241,210];
+  var area=hexToRgb(style.area)||[255,137,37];
+  var road=hexToRgb(style.road)||[17,17,17];
+  if(0.299*road[0]+0.587*road[1]+0.114*road[2]>190)road=[43,43,43];
+  var water=hexToRgb(style.water)||[111,168,200];
+  var park=hexToRgb(style.park)||blendRgb(bg,[120,190,110],0.55);
+  var highway=hexToRgb(style.highway)||blendRgb(water,road,0.28);
+
+  /* 1) classe por pixel */
+  var cls=new Uint8Array(total); /*0 outro 1 agua 2 quente 3 verde 4 neutro 5 escuro*/
+  var lumArr=new Uint8Array(total);
+  var counts=[0,0,0,0,0,0];
+  for(var i=0;i<total;i++){
+    var r=px[i*4],g=px[i*4+1],b=px[i*4+2];
+    var mx=Math.max(r,g,b),mn=Math.min(r,g,b),lum=(r+g+b)/3;
+    lumArr[i]=lum;
+    var c=0;
+    if(b-r>=42&&b-g>=8)c=1;
+    else if(r-g>=26&&g-b>=14&&r>=135)c=2;
+    else if(lum<125)c=5;
+    else if(b>=r+10&&b>=g-4&&g-r<=26&&mx-mn<=42&&lum>=150)c=4;
+    else if(g-r>=9&&g>=b-6)c=3;
+    else if(lum<138&&mx-mn<75)c=5;
+    else if(mx-mn<=32&&lum>=138)c=4;
+    cls[i]=c;counts[c]++;
   }
+  var neutralShare=counts[4]/total,greenShare=counts[3]/total;
+  var urban=neutralShare>0.52&&greenShare<0.22;
+
+  function compStats(mask,eight,needThick){
+    var lab=labelComponents(mask,w,h,!!eight);
+    var dist=needThick?maskDistance(mask,w,h):new Float32Array(total);
+    var maxThick=new Float32Array(lab.stats.count);
+    for(var j=0;j<total;j++){var id=lab.labels[j];if(id>=0&&dist[j]>maxThick[id])maxThick[id]=dist[j];}
+    return{labels:lab.labels,stats:lab.stats,maxThick:maxThick};
+  }
+
+  var roadMask=new Uint8Array(total),waterMask=new Uint8Array(total);
+
+  /* agua: rio/lago; manchinha azul isolada vira terra */
+  var waterCand=new Uint8Array(total);
+  for(i=0;i<total;i++)if(cls[i]===1)waterCand[i]=1;
+  var wc=compStats(waterCand,true);
+  for(i=0;i<total;i++){var wid=wc.labels[i];if(wid<0)continue;
+    var wi=compInfo(wc.stats,wid);
+    if(wi.area>=Math.max(24,total*0.00004)||Math.max(wi.bw,wi.bh)>=minDim*0.03)waterMask[i]=1;}
+
+  /* quente: rodovia laranja/amarela (faixa longa e fina) vira via;
+     quarteirao/area laranja (bloco espesso) fica terra p/ pintar area */
+  var warmCand=new Uint8Array(total),vividCand=new Uint8Array(total);
+  for(i=0;i<total;i++)if(cls[i]===2){warmCand[i]=1;if(px[i*4+1]-px[i*4+2]>=92)vividCand[i]=1;}
+  function markWarmRoads(cand){
+    var cc=compStats(cand,true,true),roadComp=new Uint8Array(cc.stats.count);
+    for(var k2=0;k2<cc.stats.count;k2++){var inf2=compInfo(cc.stats,k2);
+      if(cc.maxThick[k2]<=Math.max(6,minDim*0.014)&&Math.max(inf2.bw,inf2.bh)>=maxDim*0.16&&inf2.fill<=0.58)roadComp[k2]=1;}
+    for(var j2=0;j2<total;j2++){var mid2=cc.labels[j2];if(mid2>=0&&roadComp[mid2])roadMask[j2]=1;}
+  }
+  markWarmRoads(vividCand);
+  markWarmRoads(warmCand);
+
+  /* neutro: via cinza/branca; no urbano, bloco cinza/bege e terra */
+  var neuCand=new Uint8Array(total);
+  for(i=0;i<total;i++)if(cls[i]===4&&(!urban||lumArr[i]>=248))neuCand[i]=1;
+  var nc=compStats(neuCand,true,true);
+  var neuRoadComp=new Uint8Array(nc.stats.count);
+  for(k=0;k<nc.stats.count;k++){inf=compInfo(nc.stats,k);
+    var speck=inf.area<Math.max(18,total*0.00003)&&Math.max(inf.bw,inf.bh)<minDim*0.015;
+    var blob=inf.fill>0.6&&inf.area>total*0.004&&nc.maxThick[k]>minDim*0.018;
+    var urbanBlock=urban&&inf.fill>0.42&&nc.maxThick[k]>minDim*0.012;
+    neuRoadComp[k]=(!speck&&!blob&&!urbanBlock)?1:0;}
+  for(i=0;i<total;i++){var nid=nc.labels[i];if(nid>=0&&neuRoadComp[nid])roadMask[i]=1;}
+
+  /* escuro: rua fina preta/cinza-escura; manchinha vira terra */
+  var darkCand=new Uint8Array(total);
+  for(i=0;i<total;i++)if(cls[i]===5)darkCand[i]=1;
+  var dc=compStats(darkCand,true,true);
+  var darkRoadComp=new Uint8Array(dc.stats.count);
+  for(k=0;k<dc.stats.count;k++){inf=compInfo(dc.stats,k);
+    var darkBlob=inf.fill>0.62&&inf.area>total*0.002&&dc.maxThick[k]>minDim*0.015;
+    darkRoadComp[k]=(!darkBlob&&(Math.max(inf.bw,inf.bh)>=minDim*0.02||inf.area>=total*0.0002))?1:0;}
+  for(i=0;i<total;i++){var did=dc.labels[i];if(did>=0&&darkRoadComp[did])roadMask[i]=1;}
+
+  /* 2) terra: componentes separados por vias+rio (barreira dilatada
+        fecha vaos de 1-2px da limpeza sem inventar rua) */
+  var landAll=new Uint8Array(total);
+  for(i=0;i<total;i++)landAll[i]=(!roadMask[i]&&!waterMask[i])?1:0;
+  var landDist=maskDistance(landAll,w,h);
+  var dilateR=minDim>=1150?2:1;
+  var core=new Uint8Array(total);
+  for(i=0;i<total;i++)core[i]=(landAll[i]&&landDist[i]>dilateR)?1:0;
+  var lc=labelComponents(core,w,h,false);
+  var labels=lc.labels,nComp=lc.stats.count;
+  /* expande rotulos p/ toda a terra (anel junto a barreira) */
+  var queue=new Int32Array(total),head=0,tail=0;
+  for(i=0;i<total;i++)if(labels[i]>=0)queue[tail++]=i;
+  while(head<tail){var idx=queue[head++],x=idx%w,y=(idx/w)|0,id2=labels[idx];
+    var nb=[x>0?idx-1:-1,x<w-1?idx+1:-1,y>0?idx-w:-1,y<h-1?idx+w:-1];
+    for(var q=0;q<4;q++){var n=nb[q];if(n>=0&&landAll[n]&&labels[n]<0){labels[n]=id2;queue[tail++]=n;}}}
+  var cArea=new Float64Array(nComp),cWarm=new Float64Array(nComp),cGreen=new Float64Array(nComp),
+      cNeu=new Float64Array(nComp),cLum=new Float64Array(nComp),cGreenEx=new Float64Array(nComp),
+      cDist=new Float64Array(nComp),cMaxDist=new Float32Array(nComp),
+      cRoadAdj=new Float64Array(nComp),cBorderAdj=new Float64Array(nComp),cBorderSides=new Uint8Array(nComp),
+      cMinX=new Int32Array(nComp).fill(w),cMaxX=new Int32Array(nComp),
+      cMinY=new Int32Array(nComp).fill(h),cMaxY=new Int32Array(nComp);
+  for(i=0;i<total;i++){id2=labels[i];if(id2<0)continue;x=i%w;y=(i/w)|0;
+    cArea[id2]++;cLum[id2]+=lumArr[i];cGreenEx[id2]+=px[i*4+1]-px[i*4];
+    if(cls[i]===2)cWarm[id2]++;else if(cls[i]===3)cGreen[id2]++;else if(cls[i]===4)cNeu[id2]++;
+    cDist[id2]+=landDist[i];if(landDist[i]>cMaxDist[id2])cMaxDist[id2]=landDist[i];
+    if(x<cMinX[id2])cMinX[id2]=x;if(x>cMaxX[id2])cMaxX[id2]=x;
+    if(y<cMinY[id2])cMinY[id2]=y;if(y>cMaxY[id2])cMaxY[id2]=y;
+    if(x===0||y===0||x===w-1||y===h-1){cBorderAdj[id2]++;cBorderSides[id2]|=(x===0?1:0)|(x===w-1?2:0)|(y===0?4:0)|(y===h-1?8:0);}
+    if((x>0&&roadMask[i-1])||(x<w-1&&roadMask[i+1])||(y>0&&roadMask[i-w])||(y<h-1&&roadMask[i+w]))cRoadAdj[id2]++;
+  }
+  var integral=new Float64Array((w+1)*(h+1));
+  for(var yy=0;yy<h;yy++){var rowSum=0;for(var xx=0;xx<w;xx++){rowSum+=roadMask[yy*w+xx];
+    integral[(yy+1)*(w+1)+xx+1]=integral[yy*(w+1)+xx+1]+rowSum;}}
+  var densR=Math.max(12,Math.round(minDim*0.055));
+  var cDens=new Float64Array(nComp),cDensN=new Float64Array(nComp);
+  for(var sy=0;sy<h;sy+=3)for(var sx=0;sx<w;sx+=3){i=sy*w+sx;id2=labels[i];if(id2<0)continue;x=sx;y=sy;cDensN[id2]++;
+    var x0=Math.max(0,x-densR),x1=Math.min(w,x+densR+1),y0=Math.max(0,y-densR),y1=Math.min(h,y+densR+1);
+    var sum=integral[y1*(w+1)+x1]-integral[y0*(w+1)+x1]-integral[y1*(w+1)+x0]+integral[y0*(w+1)+x0];
+    cDens[id2]+=sum/((x1-x0)*(y1-y0));}
+  var compColor=new Array(nComp);
+  var minParcel=Math.max(40,total*0.0006);
+  for(k=0;k<nComp;k++){
+    var a=cArea[k];if(!a){compColor[k]=bg;continue;}
+    var warmF=cWarm[k]/a,greenF=cGreen[k]/a,neuF=cNeu[k]/a;
+    var meanLum=cLum[k]/a,meanDist=cDist[k]/a;
+    var touches=cBorderAdj[k]>0,areaF=a/total;
+    var bw=cMaxX[k]-cMinX[k]+1,bh=cMaxY[k]-cMinY[k]+1;
+    var strongPark=greenF>=0.6&&meanLum<=195&&(cGreenEx[k]/a)>=30;
+    var isArea=false;
+    if(warmF>=0.55)isArea=true;
+    else if(neuF>=0.45&&greenF<=0.28&&meanLum>=198&&areaF<=0.45)isArea=true;
+    else if(strongPark)isArea=false;
+    else if(!touches&&a>=minParcel&&areaF<=0.40&&meanDist<=minDim*0.045&&cMaxDist[k]<=minDim*0.10&&(cDens[k]/Math.max(1,cDensN[k]))>=0.038)isArea=true;
+    if(isArea)compColor[k]=area;
+    else if(strongPark)compColor[k]=park;
+    else compColor[k]=bg;
+  }
+
+  /* 3) pintura chapada */
+  var roadDist=maskDistance(roadMask,w,h);
+  var hist=new Float64Array(64),roadPx=0;
+  for(i=0;i<total;i++)if(roadMask[i]){roadPx++;hist[Math.min(63,Math.floor(roadDist[i]*2))]++;}
+  var acc=0,p60=2;
+  for(k=0;k<64;k++){acc+=hist[k];if(roadPx&&acc>=roadPx*0.6){p60=k/2;break;}}
+  var borderBand=Math.min(urban?6:3.4,Math.max(1.7,Math.max(minDim*0.0024,0.85*p60)));
+  var innerBand=borderBand+1.4;
+  for(i=0;i<total;i++){
+    var col;
+    if(waterMask[i]){col=water;}
+    else if(roadMask[i]){
+      var t=(roadDist[i]-borderBand)/(innerBand-borderBand);
+      t=t<0?0:t>1?1:t;t=t*t*(3-2*t);
+      col=blendRgb(road,highway,t);
+    }else{
+      id2=labels[i];
+      col=id2>=0?compColor[id2]:(cls[i]===2?area:bg);
+      if(cls[i]===2)col=area;
+      else if(col===bg&&cls[i]===3&&lumArr[i]<=192&&(px[i*4+1]-px[i*4])>=36)col=park;
+    }
+    px[i*4]=col[0];px[i*4+1]=col[1];px[i*4+2]=col[2];px[i*4+3]=255;
+  }
+}
+
+function recolorMapCanvas(canvas, style) {
+  var ctx = canvas.getContext("2d", { willReadFrequently: true });
+  var image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  recolorPixels(image.data, canvas.width, canvas.height, style || {});
   ctx.putImageData(image, 0, 0);
   return canvas;
 }
@@ -4734,7 +4899,7 @@ function applyStyleToCard(style) {
   }
   next.showRefs = !style.labelsOff;
   next.workflow = next.workflow || { stage: 3, intensity: 65, mode: "clean" };
-  next.workflow.style = style;
+  next.workflow.style = Object.assign({}, style, { v: 2 });
   commitData(next);
   renderWorkflow(); renderSettingsPanel(); updateSvg();
   /* Recolore o mapa limpo por baixo com o mesmo estilo. */
@@ -4830,6 +4995,32 @@ function renderWorkflow() {
   var wf = E.data.workflow;
   var stage = wf ? wf.stage : 0;
   var hasRef = Boolean(E.card.referenceDataUrl);
+  /* Etapa 3 com print: o preset modelo entra por padrão ao chegar
+     nela; estilo salvo pela recoloração antiga (mapa lavado, sem
+     quarteirões laranja) é refeito uma vez a partir do print
+     original, já com a segmentação nova. */
+  if (stage >= 3 && E.card.referenceOriginalDataUrl && !E.cleaning && !E.styleAutoChecked) {
+    var curStyle = wf && wf.style;
+    if (!curStyle || curStyle.v !== 2) {
+      E.styleAutoChecked = true;
+      var autoCardId = E.card.id;
+      setTimeout(function () {
+        if (!E || E.card.id !== autoCardId || E.cleaning) return;
+        var st = E.data.workflow && E.data.workflow.style;
+        if (!st) {
+          var p = STYLE_PRESETS[0];
+          applyStyleToCard({ bg: p.bg, area: p.area, road: p.road, water: p.water,
+            park: p.park, highway: p.highway, labelsOff: false });
+          E.notice = "Etapa 3: preset “Modelo verde e laranja” aplicado ao mapa limpo. Troque o preset ou as cores se quiser outro visual.";
+          updateEditorChrome();
+        } else if (st.v !== 2) {
+          applyStyleToCard(clone(st));
+        }
+      }, 0);
+    } else {
+      E.styleAutoChecked = true;
+    }
+  }
   var names = ["Limpeza do mapa", "Pontos de referência", "Estilização e cores"];
   var html = '<section class="panel" aria-label="Processo em 3 etapas a partir do print do Maps" style="margin-top:0.75rem">' +
     '<h2 class="small" style="margin:0">Print do Maps em 3 etapas</h2>' +
@@ -4979,14 +5170,18 @@ function renderWorkflow() {
       '<p class="tiny dim" style="margin:0.5rem 0 0">Voltar não apaga os pontos nem o desenho já feito.</p>';
   } else if (stage === 3) {
     html += '<p class="small" style="margin:0.6rem 0 0"><strong>Etapa 3 — Estilização e cores.</strong> ' +
-      "Escolha um preset no espírito do Styling Wizard do Google Maps — fundo, quarteirões, água/verde e vias — " +
-      "ou cole o JSON de estilo exportado de lá. O estilo vale para o cartão e recolore o mapa limpo por baixo. " +
+      "O preset <strong>Modelo verde e laranja</strong> entra por padrão: fundo verde-claro, quarteirões em laranja vivo, " +
+      "ruas finas pretas, rodovia larga cinza-azulada com borda preta e rio azul, segmentando o mapa limpo sem inventar ruas. " +
+      "Troque por outro preset no espírito do Styling Wizard do Google Maps, ajuste as cores ou cole o JSON de estilo exportado de lá. " +
+      "O estilo vale para o cartão e recolore o mapa limpo por baixo. " +
       "Não precisa de chave da Google Maps API nem de custo: a chave só seria necessária para o mapa interativo do Google, que aqui não é usado. " +
-      "A escolha aparece no cartão na hora; confirme em “Aplicar e concluir”.</p>" +
+      "A escolha aparece no cartão na hora; confirme em “Aplicar e concluir”." +
+      (E.cleaning ? " <strong>Aplicando o estilo ao mapa limpo…</strong>" : "") + "</p>" +
       '<div class="row" style="margin-top:0.6rem" role="group" aria-label="Paletas de cores">';
     STYLE_PRESETS.forEach(function (preset, i) {
       var activePreset = E.data.bg === preset.bg && E.data.areaColor === preset.area;
-      html += '<button type="button" class="chip" data-wf-preset="' + i + '" aria-pressed="' + activePreset + '">' +
+      html += '<button type="button" class="chip" data-wf-preset="' + i + '" aria-pressed="' + activePreset + '"' +
+        (E.cleaning ? " disabled" : "") + ">" +
         '<span aria-hidden="true" style="display:inline-block;width:0.9rem;height:0.9rem;border-radius:0.25rem;vertical-align:-0.15rem;' +
         "background:linear-gradient(135deg," + preset.bg + " 50%," + preset.area + ' 50%);outline:1px solid rgba(0,0,0,0.3)"></span> ' +
         esc(preset.name) + "</button>";
@@ -5004,13 +5199,15 @@ function renderWorkflow() {
       '<a class="btn btn-accent-outline" href="https://share.google/2a8C4l09oNwO2nr0b" target="_blank" rel="noopener noreferrer">Abrir o Styling Wizard em nova aba ↗</a></div>' +
       '<label class="field" style="margin-top:0.6rem">JSON de estilo do Styling Wizard' +
       '<textarea id="wf-wizard-json" aria-label="Colar JSON de estilo exportado do Styling Wizard" rows="4" placeholder=\'[{"featureType":"water","elementType":"geometry","stylers":[{"color":"#aad3df"}]}]\'></textarea></label>' +
-      '<div class="row" style="margin-top:0.6rem"><button type="button" class="btn btn-primary" id="wf-wizard-apply">Aplicar JSON de estilo</button></div></div>' +
+      '<div class="row" style="margin-top:0.6rem"><button type="button" class="btn btn-primary" id="wf-wizard-apply"' +
+      (E.cleaning ? " disabled" : "") + ">Aplicar JSON de estilo</button></div></div>" +
       '<div class="row" style="margin-top:0.75rem">' +
-      '<button type="button" class="btn btn-primary" id="wf-apply-3">Aplicar e concluir</button>' +
+      '<button type="button" class="btn btn-primary" id="wf-apply-3"' + (E.cleaning ? " disabled" : "") +
+      ">Aplicar e concluir</button>" +
       '<button type="button" class="btn btn-outline" id="wf-back-2">Voltar à Etapa 2</button></div>';
   } else {
     html += '<p class="small" style="margin:0.6rem 0 0"><strong>Processo concluído.</strong> ' +
-      "Mapa limpo aprovado, pontos de referência inseridos e cores aplicadas, com as vias em preto sólido. " +
+      "Mapa limpo aprovado, pontos de referência inseridos e cores aplicadas: quarteirões na cor da área, ruas pretas e rodovia com borda preta. " +
       "Você pode rever qualquer etapa sem perder o desenho, baixar a imagem do cartão ou a folha A4 abaixo.</p>" +
       '<div class="row" style="margin-top:0.6rem">' +
       '<button type="button" class="btn btn-outline" id="wf-review-1">Rever Etapa 1</button>' +
@@ -5287,7 +5484,8 @@ function renderWorkflow() {
       var preset = STYLE_PRESETS[Number(btn.getAttribute("data-wf-preset"))];
       applyStyleToCard({
         bg: preset.bg, area: preset.area, road: preset.road,
-        water: preset.water, park: preset.park, labelsOff: Boolean(preset.labelsOff)
+        water: preset.water, park: preset.park, highway: preset.highway,
+        labelsOff: Boolean(preset.labelsOff)
       });
       E.notice = preset.labelsOff
         ? "Estilo “" + preset.name + "” aplicado: pontos de referência ocultos (religue em “Cartão: localidade, número e cores” se quiser)."
@@ -5317,21 +5515,46 @@ function renderWorkflow() {
     }
     updateEditorChrome();
   });
+  function customStyleColor(key, value) {
+    var next = clone(E.data);
+    next.workflow = next.workflow || { stage: 3, intensity: 65, mode: "clean" };
+    var base = next.workflow.style || {};
+    var p = STYLE_PRESETS[0];
+    next.workflow.style = {
+      bg: base.bg || next.bg || p.bg, area: base.area || next.areaColor || p.area,
+      road: base.road || next.roadColor || p.road, water: base.water || p.water,
+      park: base.park || p.park, highway: base.highway || p.highway,
+      labelsOff: Boolean(base.labelsOff), v: 2
+    };
+    next.workflow.style[key] = value;
+    commitData(next);
+    if (E.card.referenceOriginalDataUrl) processReferenceCleaning();
+    renderWorkflow(); updateSvg();
+  }
   var wfBg = $("#wf-bg-color");
-  if (wfBg) wfBg.addEventListener("input", function () {
-    var next = clone(E.data); next.bg = wfBg.value; next.showRefs = true;
-    setDataWithHistory(next, "wfBg"); updateSvg();
-  });
+  if (wfBg) {
+    wfBg.addEventListener("input", function () {
+      var next = clone(E.data); next.bg = wfBg.value; next.showRefs = true;
+      setDataWithHistory(next, "wfBg"); updateSvg();
+    });
+    wfBg.addEventListener("change", function () { customStyleColor("bg", wfBg.value); });
+  }
   var wfArea = $("#wf-area-color");
-  if (wfArea) wfArea.addEventListener("input", function () {
-    var next = clone(E.data); next.areaColor = wfArea.value; next.showRefs = true;
-    setDataWithHistory(next, "wfArea"); updateSvg();
-  });
+  if (wfArea) {
+    wfArea.addEventListener("input", function () {
+      var next = clone(E.data); next.areaColor = wfArea.value; next.showRefs = true;
+      setDataWithHistory(next, "wfArea"); updateSvg();
+    });
+    wfArea.addEventListener("change", function () { customStyleColor("area", wfArea.value); });
+  }
   var wfRoad = $("#wf-road-color");
-  if (wfRoad) wfRoad.addEventListener("input", function () {
-    var next = clone(E.data); next.roadColor = wfRoad.value;
-    setDataWithHistory(next, "wfRoad"); updateSvg();
-  });
+  if (wfRoad) {
+    wfRoad.addEventListener("input", function () {
+      var next = clone(E.data); next.roadColor = wfRoad.value;
+      setDataWithHistory(next, "wfRoad"); updateSvg();
+    });
+    wfRoad.addEventListener("change", function () { customStyleColor("road", wfRoad.value); });
+  }
   var apply3 = $("#wf-apply-3");
   if (apply3) apply3.addEventListener("click", function () {
     var next = clone(E.data);
