@@ -1559,7 +1559,10 @@ function renderSelectedPanel() {
    longas protegidas (via clara cinza-lilás reconhecida e reconstruída
    sob o nome até as duas bordas, ponta a ponta), disco/ponta/halo/
    sombra do pin removidos sem alargar a rodovia, preenchimento por
-   difusão e religação dos trechos de via/rio separados pelo nome.
+   difusão, religação dos trechos de via/rio separados pelo nome e,
+   no fim, religação das pontas cortadas das ruas finas com
+   regularização da espessura pela largura dos trechos intactos
+   (reconnectRoads) e remoção da sombra dos botões do canto.
    A análise roda com o print AMPLIADO (ver cleanMapCanvas): print
    pequeno é ampliado antes de decidir paleta, componentes e
    reconstrução, para a via fina/clara não fragmentar nas pontas;
@@ -2630,6 +2633,940 @@ function bridgeStructures(data, w, h, remove, structure, scale) {
     paintSegment(cand.a.cx, cand.a.cy, cand.px, cand.py, radius, cand.a.r, cand.a.g, cand.a.b);
   }
 }
+/* Religação e regularização das vias depois da ponte inicial:
+   a limpeza corta ruas finas onde havia rótulo, pin, ponto azul ou
+   demarcação, e a via reconstruída pode afinar/engrossar com borda
+   serrilhada. Aqui o esqueleto das vias que sobreviveram manda:
+   pontas cortadas perto da área apagada são religadas ponta a ponta
+   (ou à via maior, em T) seguindo a direção e a largura originais
+   dos trechos intactos, com curva suave e borda antisserrilhada; e,
+   perto da área apagada, a faixa da via é repintada com o raio
+   mediano dos trechos intactos, limpando bojo/sombra fora da faixa.
+   Longe da área apagada o desenho original não é tocado, e nenhuma
+   ligação atravessa a área dos botões do Maps. */
+function reconnectRoads(data, w, h, remove, uiRemove, structure, scale, bgR, bgG, bgB) {
+  const s2 = scale * scale;
+  const bgLum = (bgR + bgG + bgB) / 3;
+  const { labels, stats } = labelComponents(structure, w, h, true);
+  const distIn = maskDistance(structure, w, h);
+  const compThick = new Float32Array(stats.count);
+  for (let i = 0; i < w * h; i += 1) {
+    const label = labels[i] ?? -1;
+    if (label >= 0 && (distIn[i] ?? 0) > (compThick[label] ?? 0))
+      compThick[label] = distIn[i] ?? 0;
+  }
+  const keepComp = new Uint8Array(stats.count);
+  for (let c = 0; c < stats.count; c += 1) {
+    const info = compInfo(stats, c);
+    const thick = compThick[c] ?? 0;
+    /* Rede de vias/rios: fina e espalhada. Área preenchida (bloco,
+       painel) e disco compacto restante de pin/ícone ficam fora do
+       esqueleto — disco repintado viraria mancha redonda. */
+    const compactDisc = info.fill > 0.46 && Math.max(info.bw, info.bh) < 95 * scale;
+    if (info.area >= 40 * s2 && !compactDisc && !(thick > 24 * scale && info.fill > 0.42) && !(info.fill > 0.72 && thick > 13 * scale))
+      keepComp[c] = 1;
+  }
+  const road = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i += 1) {
+    const label = labels[i] ?? -1;
+    /* Interior profundo de área preenchida (quarteirão laranja) fora:
+       via de verdade não tem essa espessura, e o esqueleto da área
+       explodiria o custo no mapa urbano. */
+    if (structure[i] && label >= 0 && keepComp[label] && (distIn[i] ?? 0) <= 26 * scale)
+      road[i] = 1;
+  }
+  const invRemove = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i += 1)
+    invRemove[i] = remove[i] ? 0 : 1;
+  const removeDist = maskDistance(invRemove, w, h);
+  /* Esqueleto (Zhang-Suen) só sobre os pixels da via. */
+  const skel = new Uint8Array(road);
+  const nbOff = [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]];
+  /* Só a fronteira entra na varredura (mapa urbano tem via larga e
+     varrer a área toda a cada iteração pesaria demais no celular). */
+  let cand = [];
+  const inCand = new Uint8Array(w * h);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const idx = y * w + x;
+      if (!skel[idx])
+        continue;
+      let boundary = x === 0 || y === 0 || x === w - 1 || y === h - 1;
+      if (!boundary) {
+        for (const [dx, dy] of nbOff) {
+          if (!skel[(y + dy) * w + (x + dx)]) {
+            boundary = true;
+            break;
+          }
+        }
+      }
+      if (boundary) {
+        cand.push(idx);
+        inCand[idx] = 1;
+      }
+    }
+  }
+  if (cand.length === 0)
+    return;
+  for (let iter = 0; iter < 140; iter += 1) {
+    let changed = false;
+    const killedAll = [];
+    for (let step = 0; step < 2; step += 1) {
+      const kill = [];
+      for (const idx of cand) {
+        if (!skel[idx])
+          continue;
+        const x = idx % w;
+        const y = idx / w | 0;
+        if (x === 0 || y === 0 || x === w - 1 || y === h - 1)
+          continue;
+        const p = [];
+        let sum = 0;
+        for (const [dx, dy] of nbOff) {
+          const v = skel[(y + dy) * w + (x + dx)] ? 1 : 0;
+          p.push(v);
+          sum += v;
+        }
+        if (sum < 2 || sum > 6)
+          continue;
+        let transitions = 0;
+        for (let k = 0; k < 8; k += 1) {
+          if (!p[k] && p[(k + 1) % 8])
+            transitions += 1;
+        }
+        if (transitions !== 1)
+          continue;
+        const m1 = step === 0 ? (p[0] ?? 0) * (p[2] ?? 0) * (p[4] ?? 0) : (p[0] ?? 0) * (p[2] ?? 0) * (p[6] ?? 0);
+        const m2 = step === 0 ? (p[2] ?? 0) * (p[4] ?? 0) * (p[6] ?? 0) : (p[0] ?? 0) * (p[4] ?? 0) * (p[6] ?? 0);
+        if (m1 === 0 && m2 === 0)
+          kill.push(idx);
+      }
+      for (const idx of kill) {
+        skel[idx] = 0;
+        changed = true;
+        killedAll.push(idx);
+      }
+    }
+    if (!changed)
+      break;
+    const nextCand = [];
+    for (const idx of cand) {
+      if (skel[idx])
+        nextCand.push(idx);
+      else
+        inCand[idx] = 0;
+    }
+    for (const idx of killedAll) {
+      const x = idx % w;
+      const y = idx / w | 0;
+      for (const [dx, dy] of nbOff) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h)
+          continue;
+        const nIdx = ny * w + nx;
+        if (skel[nIdx] && !inCand[nIdx]) {
+          inCand[nIdx] = 1;
+          nextCand.push(nIdx);
+        }
+      }
+    }
+    cand = nextCand;
+  }
+  cand = [];
+  for (let i = 0; i < w * h; i += 1)
+    if (skel[i])
+      cand.push(i);
+  /* Poda os fiapos do esqueleto (borda erodida vira cabelo e esconde
+     a ponta real cortada). Encurta a ponta no esqueleto, mas o
+     desenho original fica; a ligação parte da ponta podada. */
+  const pruneSteps = Math.round(5 * scale);
+  for (let step = 0; step < pruneSteps; step += 1) {
+    const kill = [];
+    for (const idx of cand) {
+      if (!skel[idx])
+        continue;
+      const x = idx % w;
+      const y = idx / w | 0;
+      if (x <= 2 || y <= 2 || x >= w - 3 || y >= h - 3)
+        continue;
+      let deg = 0;
+      for (const [dx, dy] of nbOff) {
+        if (skel[(y + dy) * w + (x + dx)])
+          deg += 1;
+      }
+      if (deg === 1)
+        kill.push(idx);
+    }
+    if (kill.length === 0)
+      break;
+    for (const idx of kill)
+      skel[idx] = 0;
+    cand = cand.filter((idx) => skel[idx]);
+  }
+  const skelList = cand;
+  if (skelList.length === 0)
+    return;
+  const degree = new Uint8Array(w * h);
+  for (const idx of skelList) {
+    const x = idx % w;
+    const y = idx / w | 0;
+    let deg = 0;
+    for (const [dx, dy] of nbOff) {
+      const nx = x + dx;
+      const ny = y + dy;
+      if (nx >= 0 && ny >= 0 && nx < w && ny < h && skel[ny * w + nx])
+        deg += 1;
+    }
+    degree[idx] = deg;
+  }
+  /* Raio e cor medianos ao longo da via (trechos intactos mandam):
+     janela ao redor do ponto do esqueleto, ignorando via muito mais
+     grossa vizinha (a rua fina encostando na rodovia não engrossa). */
+  const cell = Math.max(12, Math.round(18 * scale));
+  const cols = Math.ceil(w / cell);
+  const buckets = new Map;
+  for (const idx of skelList) {
+    const key = Math.floor((idx % w) / cell) + Math.floor((idx / w | 0) / cell) * cols;
+    const arr = buckets.get(key);
+    if (arr)
+      arr.push(idx);
+    else
+      buckets.set(key, [idx]);
+  }
+  const radiusOf = new Float32Array(w * h);
+  const colorOf = new Float32Array(w * h * 3);
+  const winR = 24 * scale;
+  for (const idx of skelList) {
+    const x = idx % w;
+    const y = idx / w | 0;
+    const comp = labels[idx] ?? -1;
+    const own = distIn[idx] ?? 1;
+    const cap = Math.max(own * 1.9, own + 4.5 * scale);
+    const dists = [];
+    let sr = 0;
+    let sg = 0;
+    let sb = 0;
+    let sn = 0;
+    const cx0 = Math.max(0, Math.floor((x - winR) / cell));
+    const cx1 = Math.min(cols - 1, Math.floor((x + winR) / cell));
+    const cy0 = Math.max(0, Math.floor((y - winR) / cell));
+    const cy1 = Math.ceil(h / cell) - 1;
+    const cyMax = Math.min(cy1, Math.floor((y + winR) / cell));
+    for (let cy = cy0; cy <= cyMax; cy += 1) {
+      for (let cx = cx0; cx <= cx1; cx += 1) {
+        const arr = buckets.get(cx + cy * cols);
+        if (!arr)
+          continue;
+        for (const other of arr) {
+          if ((labels[other] ?? -1) !== comp)
+            continue;
+          const ox = other % w;
+          const oy = other / w | 0;
+          const dd = Math.sqrt((ox - x) * (ox - x) + (oy - y) * (oy - y));
+          if (dd > winR)
+            continue;
+          const od = distIn[other] ?? 0;
+          if (od <= cap)
+            dists.push(od);
+        }
+      }
+    }
+    dists.sort((a, b) => a - b);
+    const pct = dists.length > 0 ? dists[Math.min(dists.length - 1, Math.floor(dists.length * 0.62))] ?? own : own;
+    /* A máscara é o miolo da via; a largura visual tem a borda
+       antisserrilhada por fora dela. */
+    radiusOf[idx] = Math.max(1.05, Math.min(28 * scale, pct * 1.1 + 0.7));
+    const ownR = data[idx * 4] ?? 0;
+    const ownG = data[idx * 4 + 1] ?? 0;
+    const ownB = data[idx * 4 + 2] ?? 0;
+    for (let dy = -5; dy <= 5; dy += 1) {
+      for (let dx = -5; dx <= 5; dx += 1) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h)
+          continue;
+        const nIdx = ny * w + nx;
+        if (!skel[nIdx] || (labels[nIdx] ?? -1) !== comp)
+          continue;
+        const r = data[nIdx * 4] ?? 0;
+        const g = data[nIdx * 4 + 1] ?? 0;
+        const b = data[nIdx * 4 + 2] ?? 0;
+        if (Math.hypot(r - ownR, g - ownG, b - ownB) < 52) {
+          sr += r;
+          sg += g;
+          sb += b;
+          sn += 1;
+        }
+      }
+    }
+    colorOf[idx * 3] = sn > 0 ? sr / sn : ownR;
+    colorOf[idx * 3 + 1] = sn > 0 ? sg / sn : ownG;
+    colorOf[idx * 3 + 2] = sn > 0 ? sb / sn : ownB;
+  }
+  /* Largura visual real: raio perpendicular ao esqueleto até a cor
+     deixar de ser a da via. A máscara inclui halo/casing e engorda
+     a via reconstruída; a mediana ao longo do trecho intacto manda. */
+  const visualRaw = new Float32Array(w * h);
+  for (const idx of skelList) {
+    const x = idx % w;
+    const y = idx / w | 0;
+    const comp = labels[idx] ?? -1;
+    let mx = 0;
+    let my = 0;
+    let mn = 0;
+    let sxx = 0;
+    let syy = 0;
+    let sxy = 0;
+    for (let dy = -7; dy <= 7; dy += 1) {
+      for (let dx = -7; dx <= 7; dx += 1) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h)
+          continue;
+        const nIdx = ny * w + nx;
+        if (!skel[nIdx] || (labels[nIdx] ?? -1) !== comp)
+          continue;
+        mx += nx;
+        my += ny;
+        mn += 1;
+        sxx += nx * nx;
+        syy += ny * ny;
+        sxy += nx * ny;
+      }
+    }
+    let tx = 1;
+    let ty = 0;
+    if (mn > 4) {
+      mx /= mn;
+      my /= mn;
+      const cxx = sxx / mn - mx * mx;
+      const cyy = syy / mn - my * my;
+      const cxy = sxy / mn - mx * my;
+      const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+      tx = Math.cos(theta);
+      ty = Math.sin(theta);
+    }
+    const cr = colorOf[idx * 3] ?? 0;
+    const cg = colorOf[idx * 3 + 1] ?? 0;
+    const cb = colorOf[idx * 3 + 2] ?? 0;
+    const maxRay = Math.min(36 * scale, (radiusOf[idx] ?? 2) * 1.7 + 7);
+    const sideRadius = (sign) => {
+      let lastRoad = 0;
+      let misses = 0;
+      for (let t = 1; t <= maxRay; t += 1) {
+        const px = Math.round(x - ty * sign * t);
+        const py = Math.round(y + tx * sign * t);
+        if (px < 0 || py < 0 || px >= w || py >= h)
+          break;
+        const pIdx = py * w + px;
+        const pr = data[pIdx * 4] ?? 0;
+        const pg = data[pIdx * 4 + 1] ?? 0;
+        const pb = data[pIdx * 4 + 2] ?? 0;
+        const colorDist = Math.hypot(pr - cr, pg - cg, pb - cb);
+        const bgDist = Math.hypot(pr - bgR, pg - bgG, pb - bgB);
+        if (colorDist <= 26 && bgDist > 19) {
+          lastRoad = t;
+          misses = 0;
+        } else {
+          misses += 1;
+          if (misses >= 2 && t > 2)
+            break;
+        }
+      }
+      return lastRoad;
+    };
+    const sideA = sideRadius(1);
+    const sideB = sideRadius(-1);
+    const visual = (sideA + sideB) / 2;
+    visualRaw[idx] = Math.max(1.05, Math.min((radiusOf[idx] ?? 2) * 1.3 + 2.5, visual + 0.4));
+  }
+  for (const idx of skelList) {
+    const x = idx % w;
+    const y = idx / w | 0;
+    const comp = labels[idx] ?? -1;
+    const own = visualRaw[idx] ?? 1.05;
+    const cap = Math.max(own * 1.9, own + 4.5 * scale);
+    const values = [];
+    const smoothR = 36 * scale;
+    const cx0 = Math.max(0, Math.floor((x - smoothR) / cell));
+    const cx1 = Math.min(cols - 1, Math.floor((x + smoothR) / cell));
+    const cy0 = Math.max(0, Math.floor((y - smoothR) / cell));
+    const cyMax = Math.min(Math.ceil(h / cell) - 1, Math.floor((y + smoothR) / cell));
+    for (let cy = cy0; cy <= cyMax; cy += 1) {
+      for (let cx = cx0; cx <= cx1; cx += 1) {
+        const arr = buckets.get(cx + cy * cols);
+        if (!arr)
+          continue;
+        for (const other of arr) {
+          if ((labels[other] ?? -1) !== comp)
+            continue;
+          const ox = other % w;
+          const oy = other / w | 0;
+          if ((ox - x) * (ox - x) + (oy - y) * (oy - y) > smoothR * smoothR)
+            continue;
+          const value = visualRaw[other] ?? 0;
+          if (value > 0 && value <= cap)
+            values.push(value);
+        }
+      }
+    }
+    values.sort((a, b) => a - b);
+    const pct = values.length > 0 ? values[Math.min(values.length - 1, Math.floor(values.length * 0.44))] ?? own : own;
+    radiusOf[idx] = Math.max(1.05, Math.min(15 * scale, pct));
+  }
+  /* Fonte mais próxima (esqueleto e fundo limpo) por chamfer. */
+  const nearestSource = (seed) => {
+    const dist = new Float32Array(w * h).fill(1e6);
+    const src = new Int32Array(w * h).fill(-1);
+    for (let i = 0; i < w * h; i += 1) {
+      if (seed[i]) {
+        dist[i] = 0;
+        src[i] = i;
+      }
+    }
+    const relax = (idx, from, cost) => {
+      const nd = (dist[from] ?? 1e6) + cost;
+      if (nd < (dist[idx] ?? 1e6)) {
+        dist[idx] = nd;
+        src[idx] = src[from] ?? -1;
+      }
+    };
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const idx = y * w + x;
+        if (x > 0)
+          relax(idx, idx - 1, 1);
+        if (y > 0)
+          relax(idx, idx - w, 1);
+        if (x > 0 && y > 0)
+          relax(idx, idx - w - 1, 1.414);
+        if (x < w - 1 && y > 0)
+          relax(idx, idx - w + 1, 1.414);
+      }
+    }
+    for (let y = h - 1; y >= 0; y -= 1) {
+      for (let x = w - 1; x >= 0; x -= 1) {
+        const idx = y * w + x;
+        if (x < w - 1)
+          relax(idx, idx + 1, 1);
+        if (y < h - 1)
+          relax(idx, idx + w, 1);
+        if (x < w - 1 && y < h - 1)
+          relax(idx, idx + w + 1, 1.414);
+        if (x > 0 && y < h - 1)
+          relax(idx, idx + w - 1, 1.414);
+      }
+    }
+    return { dist, src };
+  };
+  const nearSkel = nearestSource(skel);
+  const bgSeed = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i += 1) {
+    if (remove[i] || structure[i] || uiRemove[i])
+      continue;
+    const r = data[i * 4] ?? 0;
+    const g = data[i * 4 + 1] ?? 0;
+    const b = data[i * 4 + 2] ?? 0;
+    if (Math.hypot(r - bgR, g - bgG, b - bgB) < 48)
+      bgSeed[i] = 1;
+  }
+  const nearBg = nearestSource(bgSeed);
+  const bgColorAt = (idx) => {
+    const s = nearBg.src[idx] ?? -1;
+    if (s < 0)
+      return [bgR, bgG, bgB];
+    return [data[s * 4] ?? bgR, data[s * 4 + 1] ?? bgG, data[s * 4 + 2] ?? bgB];
+  };
+  /* Regularização perto da área apagada: faixa com raio mediano e
+     borda suave; bojo/sombra fora da faixa volta para o fundo. */
+  const zoneDist = 46 * scale;
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const idx = y * w + x;
+      if ((removeDist[idx] ?? 0) > zoneDist || uiRemove[idx])
+        continue;
+      const s = nearSkel.src[idx] ?? -1;
+      if (s < 0)
+        continue;
+      const d = nearSkel.dist[idx] ?? 1e6;
+      const rad = radiusOf[s] ?? 1.05;
+      const cr = colorOf[s * 3] ?? 0;
+      const cg = colorOf[s * 3 + 1] ?? 0;
+      const cb = colorOf[s * 3 + 2] ?? 0;
+      const pr = data[idx * 4] ?? 0;
+      const pg = data[idx * 4 + 1] ?? 0;
+      const pb = data[idx * 4 + 2] ?? 0;
+      const pSat = Math.max(pr, pg, pb) - Math.min(pr, pg, pb);
+      const colorDist = Math.hypot(pr - cr, pg - cg, pb - cb);
+      if (d <= rad + 1.3) {
+        let alpha = Math.max(0, Math.min(1, rad + 0.55 - d));
+        if (alpha <= 0)
+          continue;
+        /* Fundo limpo fora da via original não vira via: só suaviza a
+           borda serrilhada. Quem foi comido pela limpeza é remove. */
+        if (!structure[idx] && colorDist >= 34)
+          alpha = Math.min(alpha, 0.3);
+        if (!structure[idx] && Math.hypot(pr - bgR, pg - bgG, pb - bgB) < 20)
+          alpha = Math.min(alpha, 0.3);
+        if (!remove[idx] && pSat > 82 && colorDist > 95)
+          continue;
+        data[idx * 4] = pr * (1 - alpha) + cr * alpha;
+        data[idx * 4 + 1] = pg * (1 - alpha) + cg * alpha;
+        data[idx * 4 + 2] = pb * (1 - alpha) + cb * alpha;
+        data[idx * 4 + 3] = 255;
+      } else if (d <= rad + Math.max(9 * scale, rad * 0.85) && d - rad > 2.2) {
+        const pLum = (pr + pg + pb) / 3;
+        const orangeLike = pr > pg + 32 && pg > pb + 22 && pSat > 58;
+        if (orangeLike)
+          continue;
+        /* Conservador: via original (structure) só sai bem fora da
+           faixa; o que sai é bojo pintado/sombra fora dela. */
+        const margin = d - rad;
+        const clearable = margin > Math.max(3.4, rad * 0.36) && (colorDist < 32 || pLum < bgLum - 20 && pSat < 52 && colorDist < 80) && (!structure[idx] || margin > rad * 0.62 + 4) && (!remove[idx] || margin > rad * 0.75 + 5);
+        if (!clearable)
+          continue;
+        const bgc = bgColorAt(idx);
+        const mix = 0.92;
+        data[idx * 4] = pr * (1 - mix) + (bgc[0] ?? bgR) * mix;
+        data[idx * 4 + 1] = pg * (1 - mix) + (bgc[1] ?? bgG) * mix;
+        data[idx * 4 + 2] = pb * (1 - mix) + (bgc[2] ?? bgB) * mix;
+        data[idx * 4 + 3] = 255;
+      }
+    }
+  }
+  /* Pontas cortadas: grau 1 no esqueleto, perto da área apagada,
+     com trecho atrás suficiente para saber direção/largura/cor. */
+  const traceFrom = (start) => {
+    const path = [start];
+    let prev = -1;
+    let cur = start;
+    let junction = false;
+    while (path.length < 110 * scale) {
+      const x = cur % w;
+      const y = cur / w | 0;
+      /* No cruzamento, segue reto: ramo lateral curto não pode
+         esconder a direção/largura da via cortada. */
+      let dirX = 0;
+      let dirY = 0;
+      if (prev >= 0) {
+        dirX = x - (prev % w);
+        dirY = y - (prev / w | 0);
+        const dl = Math.hypot(dirX, dirY) || 1;
+        dirX /= dl;
+        dirY /= dl;
+      }
+      let next = -1;
+      let options = 0;
+      let bestAlign = -Infinity;
+      for (const [dx, dy] of nbOff) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h)
+          continue;
+        const nIdx = ny * w + nx;
+        if (skel[nIdx] && nIdx !== prev && path.indexOf(nIdx) === -1) {
+          options += 1;
+          const align = prev >= 0 ? (dx * dirX + dy * dirY) / Math.hypot(dx, dy) : 0;
+          if (align > bestAlign) {
+            bestAlign = align;
+            next = nIdx;
+          }
+        }
+      }
+      if (options === 0 || next < 0)
+        break;
+      if (options > 1)
+        junction = true;
+      prev = cur;
+      cur = next;
+      path.push(cur);
+    }
+    return { path, junction };
+  };
+  const median = (values) => {
+    if (values.length === 0)
+      return 0;
+    const sorted = values.slice().sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)] ?? 0;
+  };
+  const endpoints = [];
+  for (const idx of skelList) {
+    if (degree[idx] !== 1)
+      continue;
+    const x = idx % w;
+    const y = idx / w | 0;
+    if (x <= 3 || y <= 3 || x >= w - 4 || y >= h - 4)
+      continue;
+    if ((removeDist[idx] ?? 0) > 18 * scale)
+      continue;
+    const { path, junction } = traceFrom(idx);
+    if (path.length < 7 * scale)
+      continue;
+    /* Direção pelo centróide do trecho atrás da ponta (um ponto só
+       falha quando o esqueleto curva no cruzamento). */
+    let bx = 0;
+    let by = 0;
+    let bn = 0;
+    for (let k = Math.min(6, path.length - 1); k < path.length && k < 30 * scale; k += 1) {
+      const pIdx = path[k] ?? idx;
+      bx += pIdx % w;
+      by += pIdx / w | 0;
+      bn += 1;
+    }
+    if (bn > 0) {
+      bx /= bn;
+      by /= bn;
+    }
+    let dx = x - bx;
+    let dy = y - by;
+    const len = Math.hypot(dx, dy);
+    if (len < 6)
+      continue;
+    dx /= len;
+    dy /= len;
+    /* Ponta cortada tem área apagada logo à frente; ponta de rua sem
+       saída aponta para o fundo aberto e não vira ligação inventada. */
+    let aheadRemoved = 0;
+    let aheadTotal = 0;
+    for (let t = 4; t <= 26 * scale; t += 3) {
+      const ax = Math.round(x + dx * t);
+      const ay = Math.round(y + dy * t);
+      if (ax < 0 || ay < 0 || ax >= w || ay >= h)
+        break;
+      aheadTotal += 1;
+      let hit = false;
+      for (const off of [-3, 0, 3]) {
+        const ox = Math.round(ax - dy * off);
+        const oy = Math.round(ay + dx * off);
+        if (ox >= 0 && oy >= 0 && ox < w && oy < h && remove[oy * w + ox])
+          hit = true;
+      }
+      if (hit)
+        aheadRemoved += 1;
+    }
+    if (aheadTotal === 0 || aheadRemoved / aheadTotal < 0.34)
+      continue;
+    const radii = [];
+    let sr = 0;
+    let sg = 0;
+    let sb = 0;
+    let sn = 0;
+    for (let k = 0; k < path.length && k < 46 * scale; k += 1) {
+      const pIdx = path[k] ?? idx;
+      if (k >= 4)
+        radii.push(radiusOf[pIdx] ?? 1.05);
+      if (k >= 2 && k < 32 * scale) {
+        sr += colorOf[pIdx * 3] ?? 0;
+        sg += colorOf[pIdx * 3 + 1] ?? 0;
+        sb += colorOf[pIdx * 3 + 2] ?? 0;
+        sn += 1;
+      }
+    }
+    endpoints.push({
+      idx,
+      x,
+      y,
+      dx,
+      dy,
+      comp: labels[idx] ?? -1,
+      radius: Math.max(1.05, median(radii)),
+      r: sn > 0 ? sr / sn : colorOf[idx * 3] ?? 0,
+      g: sn > 0 ? sg / sn : colorOf[idx * 3 + 1] ?? 0,
+      b: sn > 0 ? sb / sn : colorOf[idx * 3 + 2] ?? 0,
+      pathSet: new Set(path)
+    });
+  }
+  /* Pontas duplicadas (dois fios do esqueleto na mesma via cortada)
+     viram uma só, para não pintar a ligação duas vezes. */
+  for (let i = endpoints.length - 1; i >= 0; i -= 1) {
+    const a = endpoints[i];
+    if (!a)
+      continue;
+    for (let j = 0; j < i; j += 1) {
+      const b = endpoints[j];
+      if (!b)
+        continue;
+      if (Math.hypot(a.x - b.x, a.y - b.y) < 15 * scale && a.dx * b.dx + a.dy * b.dy > 0.55) {
+        endpoints.splice(i, 1);
+        break;
+      }
+    }
+  }
+  if (endpoints.length === 0)
+    return;
+  const pathFracs = (ax, ay, bx, by) => {
+    const gap = Math.hypot(bx - ax, by - ay);
+    const steps = Math.max(2, Math.ceil(gap / 3));
+    let removed = 0;
+    let ui = 0;
+    for (let i = 0; i <= steps; i += 1) {
+      const x = Math.round(ax + (bx - ax) * i / steps);
+      const y = Math.round(ay + (by - ay) * i / steps);
+      if (x < 0 || y < 0 || x >= w || y >= h)
+        continue;
+      const idx = y * w + x;
+      if (remove[idx])
+        removed += 1;
+      if (uiRemove[idx])
+        ui += 1;
+    }
+    return { removed: removed / (steps + 1), ui: ui / (steps + 1) };
+  };
+  const paintConnection = (ax, ay, adx, ady, bx, by, bdx, bdy, radius, r, g, b, skipIfPainted) => {
+    const gap = Math.hypot(bx - ax, by - ay);
+    const c1x = ax + adx * gap * 0.26;
+    const c1y = ay + ady * gap * 0.26;
+    const c2x = bx + bdx * gap * 0.26;
+    const c2y = by + bdy * gap * 0.26;
+    const points = [];
+    const steps = Math.max(4, Math.ceil(gap / 2.5));
+    for (let i = 0; i <= steps; i += 1) {
+      const t = i / steps;
+      const u = 1 - t;
+      points.push({
+        x: u * u * u * ax + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * bx,
+        y: u * u * u * ay + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * by
+      });
+    }
+    /* Se a ponte anterior já religou por este corredor, não pinta
+       outra curva por cima (viraria via dupla). */
+    let roadHits = 0;
+    for (const pt of points) {
+      const px = Math.round(pt.x);
+      const py = Math.round(pt.y);
+      if (px < 0 || py < 0 || px >= w || py >= h)
+        continue;
+      const pIdx = py * w + px;
+      const pr = data[pIdx * 4] ?? 0;
+      const pg = data[pIdx * 4 + 1] ?? 0;
+      const pb = data[pIdx * 4 + 2] ?? 0;
+      if (Math.hypot(pr - r, pg - g, pb - b) < 30)
+        roadHits += 1;
+    }
+    if ((skipIfPainted || radius <= 7 * scale) && points.length > 6 && roadHits / points.length > 0.72)
+      return;
+    const clear = Math.max(7 * scale, radius * 0.9);
+    const reach = radius + clear + 2;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const pt of points) {
+      minX = Math.min(minX, pt.x);
+      maxX = Math.max(maxX, pt.x);
+      minY = Math.min(minY, pt.y);
+      maxY = Math.max(maxY, pt.y);
+    }
+    const x0 = Math.max(0, Math.floor(minX - reach));
+    const x1 = Math.min(w - 1, Math.ceil(maxX + reach));
+    const y0 = Math.max(0, Math.floor(minY - reach));
+    const y1 = Math.min(h - 1, Math.ceil(maxY + reach));
+    /* Distância ao caminho por carimbo de discos (rápido mesmo em
+       ligação longa de mapa urbano). */
+    const boxW = x1 - x0 + 1;
+    const dMap = new Float32Array(boxW * (y1 - y0 + 1)).fill(Infinity);
+    const stampR = radius + clear + 1.6;
+    for (const pt of points) {
+      const sx0 = Math.max(x0, Math.floor(pt.x - stampR));
+      const sx1 = Math.min(x1, Math.ceil(pt.x + stampR));
+      const sy0 = Math.max(y0, Math.floor(pt.y - stampR));
+      const sy1 = Math.min(y1, Math.ceil(pt.y + stampR));
+      for (let y = sy0; y <= sy1; y += 1) {
+        for (let x = sx0; x <= sx1; x += 1) {
+          const dd = Math.hypot(x - pt.x, y - pt.y);
+          const slot = (y - y0) * boxW + (x - x0);
+          if (dd < (dMap[slot] ?? Infinity))
+            dMap[slot] = dd;
+        }
+      }
+    }
+    for (let y = y0; y <= y1; y += 1) {
+      for (let x = x0; x <= x1; x += 1) {
+        const d = dMap[(y - y0) * boxW + (x - x0)] ?? Infinity;
+        if (d > radius + clear + 1.6)
+          continue;
+        const idx = y * w + x;
+        if (uiRemove[idx])
+          continue;
+        const pr = data[idx * 4] ?? 0;
+        const pg = data[idx * 4 + 1] ?? 0;
+        const pb = data[idx * 4 + 2] ?? 0;
+        const pSat = Math.max(pr, pg, pb) - Math.min(pr, pg, pb);
+        const colorDist = Math.hypot(pr - r, pg - g, pb - b);
+        if (d <= radius + 1.3) {
+          const alpha = Math.max(0, Math.min(1, radius + 0.55 - d));
+          if (alpha <= 0)
+            continue;
+          if (!remove[idx] && pSat > 82 && colorDist > 95)
+            continue;
+          data[idx * 4] = pr * (1 - alpha) + r * alpha;
+          data[idx * 4 + 1] = pg * (1 - alpha) + g * alpha;
+          data[idx * 4 + 2] = pb * (1 - alpha) + b * alpha;
+          data[idx * 4 + 3] = 255;
+        } else if (d - radius > 2.2) {
+          const s = nearSkel.src[idx] ?? -1;
+          const margin = s >= 0 ? (nearSkel.dist[idx] ?? 1e6) - (radiusOf[s] ?? 1.05) : 1e6;
+          if (margin <= 2)
+            continue;
+          const pLum = (pr + pg + pb) / 3;
+          const orangeLike = pr > pg + 32 && pg > pb + 22 && pSat > 58;
+          if (orangeLike)
+            continue;
+          const clearable = d - radius > Math.max(3.4, radius * 0.36) && (colorDist < 32 || pLum < bgLum - 20 && pSat < 52 && colorDist < 80) && (!structure[idx] || d - radius > radius * 0.62 + 4) && (!remove[idx] || d - radius > radius * 0.75 + 5);
+          if (!clearable)
+            continue;
+          const bgc = bgColorAt(idx);
+          const mix = 0.92;
+          data[idx * 4] = pr * (1 - mix) + (bgc[0] ?? bgR) * mix;
+          data[idx * 4 + 1] = pg * (1 - mix) + (bgc[1] ?? bgG) * mix;
+          data[idx * 4 + 2] = pb * (1 - mix) + (bgc[2] ?? bgB) * mix;
+          data[idx * 4 + 3] = 255;
+        }
+      }
+    }
+  };
+  /* 1) Ponta a ponta: os dois lados do rótulo/pin/demarcação. */
+  const used = new Uint8Array(endpoints.length);
+  const pairCands = [];
+  for (let i = 0; i < endpoints.length; i += 1) {
+    const a = endpoints[i];
+    if (!a)
+      continue;
+    for (let j = i + 1; j < endpoints.length; j += 1) {
+      const b = endpoints[j];
+      if (!b)
+        continue;
+      const vx = b.x - a.x;
+      const vy = b.y - a.y;
+      const gap = Math.hypot(vx, vy);
+      const thickPair = a.radius > 6 * scale && b.radius > 6 * scale;
+      if (gap < 7 * scale || gap > (thickPair ? 335 * scale : 265 * scale))
+        continue;
+      const alignA = (a.dx * vx + a.dy * vy) / gap;
+      const alignB = -(b.dx * vx + b.dy * vy) / gap;
+      if (alignA < 0.52 || alignB < 0.52)
+        continue;
+      const colorDist = Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
+      if (colorDist > 62)
+        continue;
+      const ratio = Math.max(a.radius, b.radius) / Math.min(a.radius, b.radius);
+      if (ratio > 1.65)
+        continue;
+      const fracs = pathFracs(a.x, a.y, b.x, b.y);
+      if (fracs.ui > 0.38)
+        continue;
+      if (fracs.removed < 0.3 && gap > 38 * scale)
+        continue;
+      if (gap > 265 * scale && (fracs.removed < 0.42 || alignA < 0.72 || alignB < 0.72))
+        continue;
+      let score = gap + colorDist * 1.6 + (2 - alignA - alignB) * 110 + (ratio - 1) * 95;
+      /* Via grossa religa com via grossa: ponta fina vizinha não rouba
+         o par da diagonal só por estar mais perto. */
+      if (a.radius > 6 * scale && b.radius > 6 * scale)
+        score -= 130 * scale;
+      else if (ratio > 1.35)
+        score += 85 * scale;
+      pairCands.push({ i, j, score });
+    }
+  }
+  /* Par mútuo (cada ponta prefere a outra) passa na frente: evita a
+     ponta ser roubada por ligação vizinha mais curta e errada. */
+  const bestPairScore = new Float64Array(endpoints.length).fill(Infinity);
+  for (const cand of pairCands) {
+    if (cand.score < (bestPairScore[cand.i] ?? Infinity))
+      bestPairScore[cand.i] = cand.score;
+    if (cand.score < (bestPairScore[cand.j] ?? Infinity))
+      bestPairScore[cand.j] = cand.score;
+  }
+  for (const cand of pairCands) {
+    if (cand.score > (bestPairScore[cand.i] ?? Infinity) || cand.score > (bestPairScore[cand.j] ?? Infinity))
+      cand.score += 150 * scale;
+  }
+  pairCands.sort((p, q) => p.score - q.score);
+  for (const cand of pairCands) {
+    if (used[cand.i] || used[cand.j])
+      continue;
+    const a = endpoints[cand.i];
+    const b = endpoints[cand.j];
+    if (!a || !b)
+      continue;
+    used[cand.i] = 1;
+    used[cand.j] = 1;
+    paintConnection(a.x, a.y, a.dx, a.dy, b.x, b.y, b.dx, b.dy, (a.radius + b.radius) / 2, (a.r + b.r) / 2, (a.g + b.g) / 2, (a.b + b.b) / 2);
+  }
+  /* 2) Ponta à via maior (T): rua fina que parava antes da diagonal. */
+  const targetCands = [];
+  for (let i = 0; i < endpoints.length; i += 1) {
+    if (used[i])
+      continue;
+    const a = endpoints[i];
+    if (!a)
+      continue;
+    let best = null;
+    const searchR = 195 * scale;
+    const nearSkelPts = [];
+    const bcx0 = Math.max(0, Math.floor((a.x - searchR) / cell));
+    const bcx1 = Math.min(cols - 1, Math.floor((a.x + searchR) / cell));
+    const bcy0 = Math.max(0, Math.floor((a.y - searchR) / cell));
+    const bcyMax = Math.min(Math.ceil(h / cell) - 1, Math.floor((a.y + searchR) / cell));
+    for (let cy = bcy0; cy <= bcyMax; cy += 1) {
+      for (let cx = bcx0; cx <= bcx1; cx += 1) {
+        const arr = buckets.get(cx + cy * cols);
+        if (arr)
+          for (const tIdx of arr)
+            nearSkelPts.push(tIdx);
+      }
+    }
+    for (const tIdx of nearSkelPts) {
+      const tComp = labels[tIdx] ?? -1;
+      const tx = tIdx % w;
+      const ty = tIdx / w | 0;
+      if (tx <= 2 || ty <= 2 || tx >= w - 3 || ty >= h - 3)
+        continue;
+      const vx = tx - a.x;
+      const vy = ty - a.y;
+      const gap = Math.hypot(vx, vy);
+      if (gap < 9 * scale || gap > 195 * scale)
+        continue;
+      const align = (a.dx * vx + a.dy * vy) / gap;
+      if (align < 0.8)
+        continue;
+      if (tComp === a.comp && (gap < 62 * scale || a.pathSet.has(tIdx)))
+        continue;
+      const tRadius = radiusOf[tIdx] ?? 1.05;
+      if (tRadius < a.radius * 0.45)
+        continue;
+      const tr = colorOf[tIdx * 3] ?? 0;
+      const tg = colorOf[tIdx * 3 + 1] ?? 0;
+      const tb = colorOf[tIdx * 3 + 2] ?? 0;
+      const colorDist = Math.hypot(a.r - tr, a.g - tg, a.b - tb);
+      if (colorDist > 78)
+        continue;
+      const score = gap + (1 - align) * 190 + colorDist * 1.2;
+      if (!best || score < best.score)
+        best = { tx, ty, score, gap };
+    }
+    if (!best)
+      continue;
+    const fracs = pathFracs(a.x, a.y, best.tx, best.ty);
+    if (fracs.ui > 0.38)
+      continue;
+    if (fracs.removed < 0.36 && best.gap > 38 * scale)
+      continue;
+    targetCands.push({ i, tx: best.tx, ty: best.ty, score: best.score });
+  }
+  targetCands.sort((p, q) => p.score - q.score);
+  for (const cand of targetCands) {
+    if (used[cand.i])
+      continue;
+    const a = endpoints[cand.i];
+    if (!a)
+      continue;
+    used[cand.i] = 1;
+    paintConnection(a.x, a.y, a.dx, a.dy, cand.tx, cand.ty, -a.dx, -a.dy, a.radius, a.r, a.g, a.b, true);
+  }
+}
 function cleanMapPixels(data, w, h, intensity) {
   const params = CLEAN_PARAMS[intensity];
   const scale = Math.min(2.7, Math.max(0.72, w / 820));
@@ -2682,6 +3619,7 @@ function cleanMapPixels(data, w, h, intensity) {
   const redCore = new Uint8Array(w * h);
   const blueCore = new Uint8Array(w * h);
   const uiSat = new Uint8Array(w * h);
+  const roadTint = new Uint8Array(w * h);
   for (let i = 0;i < w * h; i += 1) {
     const r = data[i * 4] ?? 0;
     const g = data[i * 4 + 1] ?? 0;
@@ -2716,6 +3654,14 @@ function cleanMapPixels(data, w, h, intensity) {
     /* Núcleo do ponto azul de localização do Maps. */
     if (b > 165 && b - r > 90 && b - g > 42 && g > r + 18)
       blueCore[i] = 1;
+    /* Tom da via clara sobre o verde: cinza-lilás claro, verde menos
+       dominante que no fundo mas ainda presente, azul presente e
+       perto do fundo em luz. Critério apertado de propósito: sombra
+       de escrita/pin é cinza mais escuro e sem esse tom — se entrar,
+       o fantasma volta. Serve para reconhecer a rede como estrutura
+       na religação; quem protege a borda é a regularização depois. */
+    if (sat <= 38 && lum >= 190 && lum <= 236 && bgDist >= 14 && bgDist <= 58 && g - r <= (bgG - bgR) - 10 && g - r >= (bgG - bgR) - 30 && b - r >= (bgB - bgR) - 3 && !(r > g + 30 && g > b + 20))
+      roadTint[i] = 1;
   }
   /* Demarcação vermelha manual: componente fino e longo (o laço
      desenhado à mão) sai inteiro, com a franja rosada do traço.
@@ -2829,7 +3775,8 @@ function cleanMapPixels(data, w, h, intensity) {
   });
   for (const box of uiBoxes) {
     const padY = box.bh > h * 0.15 ? 68 * scale : 13 * scale;
-    fillRect(uiRemove, w, h, box.minX - 13 * scale, box.minY - padY, box.maxX + 13 * scale, box.maxY + 13 * scale);
+    /* Sombra do botão cai para baixo/direita: margem maior nesses lados. */
+    fillRect(uiRemove, w, h, box.minX - 13 * scale, box.minY - padY, box.maxX + 22 * scale, box.maxY + 24 * scale);
   }
   const uiPills = markComponents(uiSat, w, h, new Uint8Array(w * h), (info) => {
     const nearTopBottom = info.maxY > h * 0.9 || info.minY < h * 0.1;
@@ -2843,7 +3790,7 @@ function cleanMapPixels(data, w, h, intensity) {
     return inUiZone(info) && info.fill > 0.5 && aspect > 0.5 && aspect < 2 && info.bw >= 32 * scale && info.bw <= 175 * scale && info.bh >= 32 * scale && info.bh <= 175 * scale;
   });
   for (const box of uiButtons) {
-    fillRect(uiRemove, w, h, box.minX - 15 * scale, box.minY - 15 * scale, box.maxX + 15 * scale, box.maxY + 15 * scale);
+    fillRect(uiRemove, w, h, box.minX - 15 * scale, box.minY - 15 * scale, box.maxX + 26 * scale, box.maxY + 30 * scale);
   }
   {
     let gap = 0;
@@ -2869,6 +3816,55 @@ function cleanMapPixels(data, w, h, intensity) {
     const sheetHeight = h - sheetTop;
     if (sheetTop < h && sheetHeight > h * 0.08 && sheetHeight < h * 0.42) {
       fillRect(uiRemove, w, h, 0, sheetTop - 4, w - 1, h - 1);
+    }
+  }
+  {
+    /* Sombra restante do botão removido (a mancha no canto): busca a
+       partir da área do botão só por pixel com a cor do fundo
+       escurecida — mesmo tom, luz menor — sem comer via nem rio.
+       Sem isto o preenchimento nasce a partir da sombra e deixa o
+       borrão no canto inferior direito. */
+    const dist = new Int16Array(w * h).fill(-1);
+    const queue = new Int32Array(w * h);
+    let head = 0;
+    let tail = 0;
+    for (let idx = 0; idx < w * h; idx += 1) {
+      if (uiRemove[idx]) {
+        dist[idx] = 0;
+        queue[tail] = idx;
+        tail += 1;
+      }
+    }
+    const shadowReach = Math.round(46 * scale);
+    while (head < tail) {
+      const idx = queue[head] ?? 0;
+      head += 1;
+      const d = dist[idx] ?? 0;
+      if (d >= shadowReach)
+        continue;
+      const x = idx % w;
+      const y = idx / w | 0;
+      const neighbors = [x > 0 ? idx - 1 : -1, x < w - 1 ? idx + 1 : -1, y > 0 ? idx - w : -1, y < h - 1 ? idx + w : -1];
+      for (const n of neighbors) {
+        if (n < 0 || dist[n] !== -1)
+          continue;
+        if (roadTint[n] || pale[n] || blue[n])
+          continue;
+        const r = data[n * 4] ?? 0;
+        const g = data[n * 4 + 1] ?? 0;
+        const b = data[n * 4 + 2] ?? 0;
+        const lum = (r + g + b) / 3;
+        const sat = Math.max(r, g, b) - Math.min(r, g, b);
+        const orangeLike = r > g + 32 && g > b + 22;
+        if (orangeLike || lum >= bgLum - 5 || lum < bgLum - 78 || sat > 80)
+          continue;
+        if (Math.abs((g - r) - (bgG - bgR)) > 30 || Math.abs((b - r) - (bgB - bgR)) > 30)
+          continue;
+        dist[n] = d + 1;
+        uiRemove[n] = 1;
+        queue[tail] = n;
+        tail += 1;
+      }
     }
   }
   const protectedMask = new Uint8Array(w * h);
@@ -3040,9 +4036,20 @@ function cleanMapPixels(data, w, h, intensity) {
   inpaintDiffusion(data, w, h, remove);
   const structure = new Uint8Array(w * h);
   for (let i = 0;i < w * h; i += 1) {
-    structure[i] = !remove[i] && (inkAll[i] || pale[i] || blue[i] || white[i]) ? 1 : 0;
+    structure[i] = !remove[i] && (inkAll[i] || pale[i] || blue[i] || white[i] || roadTint[i]) ? 1 : 0;
   }
   bridgeStructures(data, w, h, remove, structure, geoScale);
+  /* Para religar/regularizar, só máscara de via/rio: tinta genérica
+     traz resto de escrita e pin para o esqueleto e inventa ponta. */
+  const roadStructure = new Uint8Array(w * h);
+  for (let i = 0;i < w * h; i += 1) {
+    const r = data[i * 4] ?? 0;
+    const g = data[i * 4 + 1] ?? 0;
+    const b = data[i * 4 + 2] ?? 0;
+    const orangeRoad = r > g + 32 && g > b + 22 && Math.max(r, g, b) - Math.min(r, g, b) > 50;
+    roadStructure[i] = !remove[i] && (pale[i] || blue[i] || white[i] || roadTint[i] || orangeRoad) ? 1 : 0;
+  }
+  reconnectRoads(data, w, h, remove, uiRemove, roadStructure, geoScale, bgR, bgG, bgB);
 }
 function retouchPixels(data, w, h, strokes, radius) {
   const remove = new Uint8Array(w * h);
