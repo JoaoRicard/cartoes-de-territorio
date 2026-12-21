@@ -125,7 +125,15 @@
       .wf-preview figure { margin: 0; }
       .wf-preview img { display: block; width: 100%; height: auto; border-radius: 0.6rem; outline: 1px solid var(--border); background: #fff; }
       .wf-preview figcaption { font-size: 0.78rem; font-weight: 700; text-align: center; margin-top: 0.3rem; }
-      .wf-preview .wf-active img { outline: 3px solid var(--accent); }
+      .wf-preview .wf-active .wf-imgbox { outline: 3px solid var(--accent); }
+      .wf-imgbox { overflow: auto; border-radius: 0.6rem; outline: 1px solid var(--border); background: #fff; max-height: 52vh; overscroll-behavior: contain; }
+      .wf-imgbox img { max-width: none; outline: none; border-radius: 0; }
+      .wf-after-wrap { position: relative; }
+      .wf-after-wrap img { width: 100%; }
+      #wf-brush-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+      .wf-ref-list { list-style: none; margin: 0.75rem 0 0; padding: 0; display: grid; gap: 0.6rem; }
+      .wf-ref-item { border: 1px solid var(--border); border-radius: 0.75rem; background: var(--bg); padding: 0.6rem; }
+      .wf-ref-item.wf-ref-selected { outline: 3px solid var(--accent); }
       @media print { body { background: #fff; } }
     </style>
   </head>
@@ -762,10 +770,13 @@ function renderLibrary() {
     '<ol class="steps small">' +
     "<li>Toque em um cartão para abrir o editor, ou crie um novo com a localidade e o número do território.</li>" +
     "<li>Suba o print do Google Maps com a área demarcada (painel <strong>Print do Maps em 3 etapas</strong> ou " +
-    "<strong>Imagem de referência</strong>). Ao adicionar, o aplicativo inicia a <strong>Etapa 1</strong>: limpa textos, nomes, " +
-    "ícones e pins mantendo ruas, quarteirões, áreas verdes e rios. Confira o antes/depois, ajuste a intensidade e aprove o mapa limpo " +
-    "(ou use a imagem original). A referência fica por baixo do desenho e <strong>não sai</strong> na impressão nem na imagem baixada.</li>" +
-    "<li>Na <strong>Etapa 2</strong>, insira os novos pontos de referência, nomes e formas e conclua. Na <strong>Etapa 3</strong>, " +
+    "<strong>Imagem de referência</strong>). Ao adicionar, o aplicativo inicia a <strong>Etapa 1</strong>: deixa no mapa " +
+    "<strong>somente o desenho visual e as cores</strong> — vias, quarteirões, verde, rios e demarcação — sem nenhuma escrita, " +
+    "pin, ponto de referência, ícone ou legenda. Confira o antes/depois com o zoom da prévia, escolha a intensidade " +
+    "(Leve, Normal ou Forte), apague o que sobrar com o pincel apagar e aprove o mapa limpo. A referência fica por baixo " +
+    "do desenho e <strong>não sai</strong> na impressão nem na imagem baixada.</li>" +
+    "<li>Na <strong>Etapa 2</strong>, adicione os seus pontos de referência sobre o mapa limpo: dá para mover (ponto, cotovelo " +
+    "da linha guia e nome), renomear e remover na lista de pontos, com desfazer/refazer. Na <strong>Etapa 3</strong>, " +
     "escolha a paleta do fundo e dos quarteirões — as vias ficam em preto sólido — e toque em Aplicar e concluir. " +
     "Dá para voltar de etapa sem perder o desenho.</li>" +
     "<li>Com a ferramenta <strong>Área</strong>, toque nos cantos acompanhando o contorno indicado. " +
@@ -1015,6 +1026,8 @@ function renderEditor(cardId) {
     zoom: 1, panMode: false, scrollPos: { left: 0, top: 0 },
     pointers: new Map(), pinch: null, pan: null, pendingScroll: null,
     drag: null, lastPatch: { key: "", at: 0 },
+    previewZoom: 1, brushOn: false, brushSize: 56, brushMask: null,
+    brushStroke: null, cleanUndo: [], cleanRedo: [], cleanSize: null,
     saveTimer: null, saveState: "idle", fieldError: "", notice: ""
   };
   E.lastSavedJson = JSON.stringify(E.data);
@@ -1135,6 +1148,9 @@ function updateEditorChrome() {
   }
   $("#undo-btn").disabled = E.past.length === 0;
   $("#redo-btn").disabled = E.future.length === 0;
+  var wfUndoBtn = $("#wf-undo"), wfRedoBtn = $("#wf-redo");
+  if (wfUndoBtn) wfUndoBtn.disabled = E.past.length === 0;
+  if (wfRedoBtn) wfRedoBtn.disabled = E.future.length === 0;
 }
 
 function updateSvg() {
@@ -1382,8 +1398,10 @@ function renderSelectedPanel() {
     '<div class="row"><h2 class="small" style="flex:1;margin:0">' + esc(title) + "</h2>" +
     (selected.kind === "shape"
       ? '<button type="button" class="btn btn-outline" id="dup-shape" aria-label="Duplicar forma selecionada">Duplicar</button>' : "") +
-    '<button type="button" class="btn btn-danger" id="delete-selected"' +
-    (selected.kind === "shape" ? ' aria-label="Remover forma selecionada"' : "") + ">Apagar</button></div>";
+    (selected.kind === "ref"
+      ? '<button type="button" class="btn btn-danger-solid btn-big" id="delete-selected" aria-label="Excluir este ponto de referência">Excluir ponto</button>'
+      : '<button type="button" class="btn btn-danger" id="delete-selected"' +
+        (selected.kind === "shape" ? ' aria-label="Remover forma selecionada"' : "") + ">Apagar</button>") + "</div>";
 
   if (selected.kind === "ref") {
     html += '<div class="grid-2" style="margin-top:0.75rem">' +
@@ -1456,7 +1474,8 @@ function renderSelectedPanel() {
     next.elements = next.elements.filter(function (el) { return el.id !== selected.id; });
     commitData(next);
     E.selectedId = null;
-    renderSelectedPanel(); updateSvg();
+    if (selected.kind === "ref") E.notice = "Ponto de referência excluído. Toque em Desfazer para trazer de volta.";
+    renderSelectedPanel(); updateEditorChrome(); updateSvg();
   });
   var dup = $("#dup-shape");
   if (dup) dup.addEventListener("click", function () {
@@ -1472,7 +1491,11 @@ function renderSelectedPanel() {
   });
 
   if (selected.kind === "ref") {
-    $("#ref-name").addEventListener("input", function (e) { patchElement(selected.id, { name: e.target.value }); });
+    $("#ref-name").addEventListener("input", function (e) {
+      patchElement(selected.id, { name: e.target.value });
+      var listName = $('[data-ref-name="' + selected.id + '"]');
+      if (listName && document.activeElement !== listName) listName.value = e.target.value.replace(/\n/g, " ");
+    });
     bindSlider("Tamanho do nome do ponto", "", function (v) { patchElement(selected.id, { size: v }); });
     $("#ref-align").addEventListener("change", function (e) { patchElement(selected.id, { align: e.target.value }); });
     $("#ref-bend").addEventListener("change", function (e) {
@@ -1515,13 +1538,35 @@ function renderSelectedPanel() {
 
 /* ------------------------------------------------------------------ */
 /* Processo em 3 etapas ao adicionar o print do Google Maps:          */
-/* 1) Limpeza automática no navegador (canvas): remove textos, nomes, */
-/*    ícones, pins e legendas mantendo vias, quarteirões, áreas       */
-/*    verdes, rios e cores base. É aproximada: conferir antes/depois. */
-/* 2) Inserção de novos pontos/textos com as ferramentas do editor.   */
+/* 1) Limpeza automática no navegador (canvas): deixa SOMENTE o       */
+/*    desenho visual e as cores — vias, quarteirões, verde, rios e    */
+/*    demarcação — sem escrita, pin, ícone ou legenda. Intensidade    */
+/*    Leve/Normal/Forte, antes/depois com zoom e pincel apagar.       */
+/* 2) Pontos de referência do usuário: adicionar, mover, renomear e   */
+/*    remover sobre o mapa limpo, com lista e desfazer/refazer.       */
 /* 3) Estilização: paleta de fundo/quarteirões, vias em preto sólido. */
 /* ------------------------------------------------------------------ */
-function markSmallComponents(mask, w, h, maxW, maxH, maxArea, remove) {
+/* Limpeza refinada: a Etapa 1 deixa SOMENTE o desenho visual e as
+   cores — vias, quarteirões, verde, rios e demarcação. Sem escrita,
+   pin, ponto de referência, ícone ou legenda.
+   Como funciona, em passadas sobre os pixels do print:
+   1) Detecta candidatos a "escrita/ícone" em máscaras separadas:
+      tinta escura (letras e contornos), cor saturada (pins e ícones
+      coloridos, letras coloridas), contraste local forte (ícones
+      cinzentos/pastel, sombras) e branco pequeno encostado no que já
+      foi removido (halo das letras, miolo branco do pin, plaquinhas).
+   2) Só remove componentes PEQUENOS e isolados (letras, ícones, pins).
+      Componentes longos/grandes são desenho: via, rio, parque,
+      quarteirão e demarcação ficam. Traços finos e alongados (linha
+      de demarcação, tracejado de limite) também são preservados.
+   3) Dilata um pouco a área removida para comer a franja anti-alias
+      e o halo, fecha buracos pequenos cercados (miolo do "o", do pin)
+      e preenche cada buraco com a cor do entorno mais próximo —
+      reconstruindo a via/quarteirão por baixo da letra, com a borda
+      nítida, sem borrão e sem mexer nos pixels fora da remoção.
+   4) Repete a detecção sobre o resultado para pegar restos fracos
+      (halo, sombra, contorno de ícone) que a primeira passada deixou. */
+function markComponents(mask, w, h, opts, remove) {
   var visited = new Uint8Array(w * h);
   var stack = new Int32Array(w * h);
   var members = [];
@@ -1530,71 +1575,178 @@ function markSmallComponents(mask, w, h, maxW, maxH, maxArea, remove) {
     var sp = 0;
     stack[sp] = start; sp += 1; visited[start] = 1;
     members.length = 0;
+    var keepMembers = true;
+    var area = 0;
     var minX = w, maxX = 0, minY = h, maxY = 0;
     while (sp > 0) {
       sp -= 1;
       var idx = stack[sp];
-      members.push(idx);
+      area += 1;
+      if (keepMembers) {
+        members.push(idx);
+        if (members.length > opts.maxArea * 1.6 + 64) { keepMembers = false; members.length = 0; }
+      }
       var x = idx % w, y = (idx / w) | 0;
       if (x < minX) minX = x; if (x > maxX) maxX = x;
       if (y < minY) minY = y; if (y > maxY) maxY = y;
-      if (x > 0 && mask[idx - 1] && !visited[idx - 1]) { visited[idx - 1] = 1; stack[sp] = idx - 1; sp += 1; }
-      if (x < w - 1 && mask[idx + 1] && !visited[idx + 1]) { visited[idx + 1] = 1; stack[sp] = idx + 1; sp += 1; }
-      if (y > 0 && mask[idx - w] && !visited[idx - w]) { visited[idx - w] = 1; stack[sp] = idx - w; sp += 1; }
-      if (y < h - 1 && mask[idx + w] && !visited[idx + w]) { visited[idx + w] = 1; stack[sp] = idx + w; sp += 1; }
+      for (var dy = -1; dy <= 1; dy += 1) {
+        var ny = y + dy;
+        if (ny < 0 || ny >= h) continue;
+        for (var dx = -1; dx <= 1; dx += 1) {
+          if (dx === 0 && dy === 0) continue;
+          var nx = x + dx;
+          if (nx < 0 || nx >= w) continue;
+          var nIdx = ny * w + nx;
+          if (mask[nIdx] && !visited[nIdx]) { visited[nIdx] = 1; stack[sp] = nIdx; sp += 1; }
+        }
+      }
     }
-    /* Componentes longos/grandes são vias, rios, parques: preservar.
-       Pequenos e isolados são letras, ícones, pins e halos: remover. */
-    if (maxX - minX + 1 <= maxW && maxY - minY + 1 <= maxH && members.length <= maxArea) {
+    var cw = maxX - minX + 1, ch = maxY - minY + 1;
+    if (!keepMembers || cw > opts.maxW || ch > opts.maxH || area > opts.maxArea) continue;
+    var maxDim = Math.max(cw, ch), minDim = Math.min(cw, ch);
+    var thickness = area / maxDim;
+    /* Traço fino e alongado é linha do desenho (demarcação, limite,
+       ferrovia, margem): preservar, mesmo sendo pequeno. */
+    if (opts.lineProtect && maxDim >= opts.lineMinLen && maxDim / minDim >= 3.2 &&
+        thickness <= opts.lineMaxThick) continue;
+    /* Branco só sai se estiver encostado no que já foi removido (halo,
+       miolo do pin, plaquinha com número) — via branca e quarteirão
+       claro, que não encostam em letra removida, ficam. Trecho de via
+       fino e alongado também fica, mesmo com nome por cima. */
+    if (opts.adjacencyMin) {
+      var boundary = 0, touching = 0;
+      var inComp = markComponents._stamp || (markComponents._stamp = new Int32Array(w * h));
+      if (inComp.length !== w * h) inComp = markComponents._stamp = new Int32Array(w * h);
+      markComponents._stampId = (markComponents._stampId || 0) + 1;
+      var stampId = markComponents._stampId;
+      var i, mIdx, mx2, my2;
+      for (i = 0; i < members.length; i += 1) inComp[members[i]] = stampId;
+      for (i = 0; i < members.length; i += 1) {
+        mIdx = members[i]; mx2 = mIdx % w; my2 = (mIdx / w) | 0;
+        var nb = [mx2 > 0 ? mIdx - 1 : -1, mx2 < w - 1 ? mIdx + 1 : -1,
+                  my2 > 0 ? mIdx - w : -1, my2 < h - 1 ? mIdx + w : -1];
+        for (var k = 0; k < 4; k += 1) {
+          var m = nb[k];
+          if (m < 0 || inComp[m] === stampId) continue;
+          boundary += 1;
+          if (remove[m]) touching += 1;
+        }
+      }
+      if (boundary === 0 || touching / boundary < opts.adjacencyMin) continue;
+    }
+    for (var j = 0; j < members.length; j += 1) remove[members[j]] = 1;
+  }
+}
+
+function dilateRemove(remove, w, h, radius) {
+  for (var step = 0; step < radius; step += 1) {
+    var grown = new Uint8Array(remove);
+    for (var y = 0; y < h; y += 1) {
+      for (var x = 0; x < w; x += 1) {
+        var idx = y * w + x;
+        if (remove[idx]) continue;
+        if ((x > 0 && remove[idx - 1]) || (x < w - 1 && remove[idx + 1]) ||
+            (y > 0 && remove[idx - w]) || (y < h - 1 && remove[idx + w])) grown[idx] = 1;
+      }
+    }
+    remove.set(grown);
+  }
+}
+
+/* Buracos pequenos totalmente cercados pela remoção (miolo da letra,
+   centro branco do pin, interior da plaquinha) também saem. Buraco
+   grande cercado por linha de demarcação não é tocado. */
+function fillSmallHoles(remove, w, h, maxArea) {
+  var seen = new Uint8Array(w * h);
+  var stack = new Int32Array(w * h);
+  var sp = 0;
+  var x, y, idx;
+  for (x = 0; x < w; x += 1) {
+    if (!remove[x] && !seen[x]) { seen[x] = 1; stack[sp] = x; sp += 1; }
+    idx = (h - 1) * w + x;
+    if (!remove[idx] && !seen[idx]) { seen[idx] = 1; stack[sp] = idx; sp += 1; }
+  }
+  for (y = 0; y < h; y += 1) {
+    idx = y * w;
+    if (!remove[idx] && !seen[idx]) { seen[idx] = 1; stack[sp] = idx; sp += 1; }
+    idx = y * w + (w - 1);
+    if (!remove[idx] && !seen[idx]) { seen[idx] = 1; stack[sp] = idx; sp += 1; }
+  }
+  while (sp > 0) {
+    sp -= 1;
+    idx = stack[sp];
+    x = idx % w; y = (idx / w) | 0;
+    if (x > 0 && !remove[idx - 1] && !seen[idx - 1]) { seen[idx - 1] = 1; stack[sp] = idx - 1; sp += 1; }
+    if (x < w - 1 && !remove[idx + 1] && !seen[idx + 1]) { seen[idx + 1] = 1; stack[sp] = idx + 1; sp += 1; }
+    if (y > 0 && !remove[idx - w] && !seen[idx - w]) { seen[idx - w] = 1; stack[sp] = idx - w; sp += 1; }
+    if (y < h - 1 && !remove[idx + w] && !seen[idx + w]) { seen[idx + w] = 1; stack[sp] = idx + w; sp += 1; }
+  }
+  var members = [];
+  for (var start = 0; start < w * h; start += 1) {
+    if (remove[start] || seen[start]) continue;
+    sp = 0;
+    stack[sp] = start; sp += 1; seen[start] = 1;
+    members.length = 0;
+    var tooBig = false;
+    while (sp > 0) {
+      sp -= 1;
+      idx = stack[sp];
+      if (!tooBig) {
+        members.push(idx);
+        if (members.length > maxArea) { tooBig = true; members.length = 0; }
+      }
+      x = idx % w; y = (idx / w) | 0;
+      if (x > 0 && !remove[idx - 1] && !seen[idx - 1]) { seen[idx - 1] = 1; stack[sp] = idx - 1; sp += 1; }
+      if (x < w - 1 && !remove[idx + 1] && !seen[idx + 1]) { seen[idx + 1] = 1; stack[sp] = idx + 1; sp += 1; }
+      if (y > 0 && !remove[idx - w] && !seen[idx - w]) { seen[idx - w] = 1; stack[sp] = idx - w; sp += 1; }
+      if (y < h - 1 && !remove[idx + w] && !seen[idx + w]) { seen[idx + w] = 1; stack[sp] = idx + w; sp += 1; }
+    }
+    if (!tooBig) {
       for (var i = 0; i < members.length; i += 1) remove[members[i]] = 1;
     }
   }
 }
 
-function cleanMapCanvas(source, intensity) {
-  var t = clamp(intensity, 0, 1);
-  var maxSide = 1100;
-  var scale = Math.min(1, maxSide / Math.max(source.width, source.height));
-  var w = Math.max(1, Math.round(source.width * scale));
-  var h = Math.max(1, Math.round(source.height * scale));
-  var canvas = document.createElement("canvas");
-  canvas.width = w; canvas.height = h;
-  var ctx = canvas.getContext("2d");
-  ctx.drawImage(source, 0, 0, w, h);
-  var image = ctx.getImageData(0, 0, w, h);
-  var px = image.data;
+/* Preenche os buracos com a cor do entorno mais próximo (busca em
+   largura a partir das bordas): letra sobre a via volta a ser via,
+   letra sobre o quarteirão volta a ser quarteirão, e onde o buraco
+   cruza uma borda, as duas cores se encontram no meio — borda nítida,
+   sem borrão. Depois, uma suavização leve e seletiva só dentro do
+   buraco, sem atravessar bordas de cor. */
+function inpaintPixels(px, w, h, remove) {
   var n = w * h;
-  var ink = new Uint8Array(n), saturated = new Uint8Array(n), halo = new Uint8Array(n);
-  var inkLum = 95 + 70 * t;          /* letras e contornos escuros */
-  var satThresh = 0.52 - 0.24 * t;   /* pins e ícones bem coloridos */
-  var haloMin = 244 - 16 * t;        /* halo branco em volta dos textos */
-  for (var i = 0; i < n; i += 1) {
-    var r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
-    var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-    var lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    var sat = mx === 0 ? 0 : (mx - mn) / mx;
-    if (lum < inkLum) ink[i] = 1;
-    if (sat > satThresh && mx > 70) saturated[i] = 1;
-    if (mn > haloMin && sat < 0.08) halo[i] = 1;
-  }
-  var s = clamp(w / 1100, 0.55, 1.1);
-  var remove = new Uint8Array(n);
-  markSmallComponents(ink, w, h, (26 + 30 * t) * s, (30 + 34 * t) * s, (900 + 1700 * t) * s * s, remove);
-  markSmallComponents(saturated, w, h, (44 + 38 * t) * s, (54 + 42 * t) * s, (2600 + 3200 * t) * s * s, remove);
-  if (t > 0.2) markSmallComponents(halo, w, h, 150 * s, (34 + 18 * t) * s, 4500 * s * s, remove);
-
-  /* Preenchimento uniforme: cada pixel removido recebe a cor do entorno
-     mais próximo (busca em largura a partir das bordas do buraco). */
   var sourceIdx = new Int32Array(n).fill(-1);
   var queue = new Int32Array(n);
   var qHead = 0, qTail = 0;
-  for (var j = 0; j < n; j += 1) {
-    if (remove[j]) continue;
-    var jx = j % w, jy = (j / w) | 0;
+  var removedList = [];
+  var j, jx, jy;
+  for (j = 0; j < n; j += 1) {
+    if (remove[j]) { removedList.push(j); continue; }
+    jx = j % w; jy = (j / w) | 0;
     if ((jx > 0 && remove[j - 1]) || (jx < w - 1 && remove[j + 1]) ||
         (jy > 0 && remove[j - w]) || (jy < h - 1 && remove[j + w])) {
+      /* Cinza sem cor encostado no buraco costuma ser sombra do pin ou
+         contorno: não serve de fonte na primeira rodada, senão o
+         buraco volta cinza. Se só houver cinza em volta, a segunda
+         rodada abaixo usa ele mesmo. */
+      var sr = px[j * 4], sg = px[j * 4 + 1], sb = px[j * 4 + 2];
+      var sMx = Math.max(sr, sg, sb), sMn = Math.min(sr, sg, sb);
+      var sLum = 0.299 * sr + 0.587 * sg + 0.114 * sb;
+      if (sMx - sMn < 20 && sLum > 150 && sLum < 242) continue;
+      /* Cor muito saturada encostada (rodovia, demarcação) também não
+         é fonte na primeira rodada, para não espalhar a cor dela para
+         dentro do buraco; dentro de área colorida, a segunda rodada
+         usa ela mesmo. */
+      if (sMx > 80 && (sMx - sMn) / sMx > 0.55) continue;
       sourceIdx[j] = j; queue[qTail] = j; qTail += 1;
     }
+  }
+  if (removedList.length === 0) return;
+  if (qTail === 0) { /* imagem inteira removida: fundo branco */
+    for (j = 0; j < removedList.length; j += 1) {
+      px[removedList[j] * 4] = 255; px[removedList[j] * 4 + 1] = 255; px[removedList[j] * 4 + 2] = 255;
+    }
+    return;
   }
   while (qHead < qTail) {
     var cur = queue[qHead]; qHead += 1;
@@ -1607,56 +1759,207 @@ function cleanMapCanvas(source, intensity) {
       }
     }
   }
-  for (var p = 0; p < n; p += 1) {
-    if (remove[p] && sourceIdx[p] >= 0) {
-      px[p * 4] = px[sourceIdx[p] * 4];
-      px[p * 4 + 1] = px[sourceIdx[p] * 4 + 1];
-      px[p * 4 + 2] = px[sourceIdx[p] * 4 + 2];
-    }
-  }
-  /* Suaviza só as áreas preenchidas, para o remendo sumir. */
-  for (var iter = 0; iter < 6; iter += 1) {
-    var copy = new Uint8ClampedArray(px);
-    for (var q = 0; q < n; q += 1) {
-      if (!remove[q]) continue;
-      var qx = q % w, qy = (q / w) | 0;
-      var sumR = 0, sumG = 0, sumB = 0, count = 0;
-      var around = [q, qx > 0 ? q - 1 : q, qx < w - 1 ? q + 1 : q, qy > 0 ? q - w : q, qy < h - 1 ? q + w : q];
-      for (var a = 0; a < around.length; a += 1) {
-        sumR += copy[around[a] * 4]; sumG += copy[around[a] * 4 + 1]; sumB += copy[around[a] * 4 + 2]; count += 1;
+  /* Buraco cercado só de cinza: preenche a partir dele mesmo. */
+  var missing = false;
+  for (j = 0; j < removedList.length; j += 1) if (sourceIdx[removedList[j]] === -1) missing = true;
+  if (missing) {
+    qHead = 0; qTail = 0;
+    for (j = 0; j < n; j += 1) {
+      if (remove[j] || sourceIdx[j] !== -1) continue;
+      jx = j % w; jy = (j / w) | 0;
+      if ((jx > 0 && remove[j - 1] && sourceIdx[j - 1] === -1) ||
+          (jx < w - 1 && remove[j + 1] && sourceIdx[j + 1] === -1) ||
+          (jy > 0 && remove[j - w] && sourceIdx[j - w] === -1) ||
+          (jy < h - 1 && remove[j + w] && sourceIdx[j + w] === -1)) {
+        sourceIdx[j] = j; queue[qTail] = j; qTail += 1;
       }
-      px[q * 4] = sumR / count; px[q * 4 + 1] = sumG / count; px[q * 4 + 2] = sumB / count;
+    }
+    while (qHead < qTail) {
+      var cur2 = queue[qHead]; qHead += 1;
+      var cx2 = cur2 % w, cy2 = (cur2 / w) | 0;
+      var nb2 = [cx2 > 0 ? cur2 - 1 : -1, cx2 < w - 1 ? cur2 + 1 : -1, cy2 > 0 ? cur2 - w : -1, cy2 < h - 1 ? cur2 + w : -1];
+      for (var k2 = 0; k2 < 4; k2 += 1) {
+        var m2 = nb2[k2];
+        if (m2 >= 0 && remove[m2] && sourceIdx[m2] === -1) {
+          sourceIdx[m2] = sourceIdx[cur2]; queue[qTail] = m2; qTail += 1;
+        }
+      }
     }
   }
-  ctx.putImageData(image, 0, 0);
-  /* Suavização leve geral usando o próprio canvas (rápido no celular). */
-  try {
-    var blurCanvas = document.createElement("canvas");
-    blurCanvas.width = w; blurCanvas.height = h;
-    var blurCtx = blurCanvas.getContext("2d");
-    blurCtx.filter = "blur(1px)";
-    blurCtx.drawImage(canvas, 0, 0);
-    ctx.globalAlpha = 0.35 + 0.3 * t;
-    ctx.drawImage(blurCanvas, 0, 0);
-    ctx.globalAlpha = 1;
-  } catch (e) { /* sem blur do canvas, segue só com as cores chapadas */ }
-  /* Cores um pouco mais chapadas, tipo mapa vetorizado liso. */
-  var flat = ctx.getImageData(0, 0, w, h);
-  var fp = flat.data;
-  var step = 6 + 8 * t;
-  for (var f = 0; f < fp.length; f += 4) {
-    fp[f] = fp[f] * 0.55 + Math.round(fp[f] / step) * step * 0.45;
-    fp[f + 1] = fp[f + 1] * 0.55 + Math.round(fp[f + 1] / step) * step * 0.45;
-    fp[f + 2] = fp[f + 2] * 0.55 + Math.round(fp[f + 2] / step) * step * 0.45;
+  for (j = 0; j < removedList.length; j += 1) {
+    var p = removedList[j];
+    var src = sourceIdx[p];
+    if (src >= 0) {
+      px[p * 4] = px[src * 4];
+      px[p * 4 + 1] = px[src * 4 + 1];
+      px[p * 4 + 2] = px[src * 4 + 2];
+    }
   }
-  ctx.putImageData(flat, 0, 0);
+  for (var iter = 0; iter < 2; iter += 1) {
+    var copy = new Uint8ClampedArray(px);
+    for (j = 0; j < removedList.length; j += 1) {
+      p = removedList[j];
+      var pxX = p % w, pxY = (p / w) | 0;
+      var cr = copy[p * 4], cg = copy[p * 4 + 1], cb = copy[p * 4 + 2];
+      var sumR = cr * 2, sumG = cg * 2, sumB = cb * 2, weight = 2;
+      var around = [pxX > 0 ? p - 1 : -1, pxX < w - 1 ? p + 1 : -1, pxY > 0 ? p - w : -1, pxY < h - 1 ? p + w : -1];
+      for (var a = 0; a < 4; a += 1) {
+        var q = around[a];
+        if (q < 0) continue;
+        var dr = copy[q * 4] - cr, dg = copy[q * 4 + 1] - cg, db = copy[q * 4 + 2] - cb;
+        if (dr * dr + dg * dg + db * db > 3600) continue; /* não borra a borda */
+        sumR += copy[q * 4]; sumG += copy[q * 4 + 1]; sumB += copy[q * 4 + 2]; weight += 1;
+      }
+      px[p * 4] = sumR / weight; px[p * 4 + 1] = sumG / weight; px[p * 4 + 2] = sumB / weight;
+    }
+  }
+}
+
+/* Uma passada de detecção + preenchimento sobre os pixels. */
+function cleanPassPixels(px, w, h, t, shrink) {
+  var n = w * h;
+  var s = clamp(w / 900, 0.5, 1.15);
+  var ink = new Uint8Array(n), saturated = new Uint8Array(n);
+  var contrast = new Uint8Array(n), white = new Uint8Array(n);
+  var inkLum = 105 + 85 * t;            /* letras e contornos escuros/cinzentos */
+  var satThresh = 0.58 - 0.34 * t;      /* pins, ícones e letras bem coloridos */
+  var satDiff = 62 - 34 * t;
+  var whiteMin = 253 - 4 * t;          /* halo, miolo do pin, plaquinha */
+  var i, r, g, b, mx, mn, lum, sat;
+  for (i = 0; i < n; i += 1) {
+    r = px[i * 4]; g = px[i * 4 + 1]; b = px[i * 4 + 2];
+    mx = Math.max(r, g, b); mn = Math.min(r, g, b);
+    lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    sat = mx === 0 ? 0 : (mx - mn) / mx;
+    if (lum < inkLum && sat < 0.5) ink[i] = 1;
+    if (sat > satThresh && mx > 60 && mx - mn > satDiff) saturated[i] = 1;
+    if (mn > whiteMin && sat < 0.07) white[i] = 1;
+  }
+  /* Contraste local: pixel muito diferente da média do entorno é
+     ícone cinzento/pastel, sombra de pin ou resto de letra. Branco
+     fica de fora aqui (via branca não pode virar candidato). */
+  var radius = clamp(Math.round(13 * s), 6, 18);
+  var iw = w + 1;
+  var intR = new Uint32Array(iw * (h + 1));
+  var intG = new Uint32Array(iw * (h + 1));
+  var intB = new Uint32Array(iw * (h + 1));
+  var x, y;
+  for (y = 0; y < h; y += 1) {
+    var rowR = 0, rowG = 0, rowB = 0;
+    for (x = 0; x < w; x += 1) {
+      i = y * w + x;
+      rowR += px[i * 4]; rowG += px[i * 4 + 1]; rowB += px[i * 4 + 2];
+      var ii = (y + 1) * iw + (x + 1);
+      intR[ii] = intR[ii - iw] + rowR;
+      intG[ii] = intG[ii - iw] + rowG;
+      intB[ii] = intB[ii - iw] + rowB;
+    }
+  }
+  var contrastThresh = 80 - 30 * t;     /* distância de cor até a média local */
+  var contrastSq = contrastThresh * contrastThresh;
+  for (y = 0; y < h; y += 1) {
+    var y0 = Math.max(0, y - radius), y1 = Math.min(h, y + radius + 1);
+    for (x = 0; x < w; x += 1) {
+      i = y * w + x;
+      r = px[i * 4]; g = px[i * 4 + 1]; b = px[i * 4 + 2];
+      mn = Math.min(r, g, b);
+      if (mn > 242 && Math.max(r, g, b) - mn < 18) continue; /* branco: via/halo */
+      var x0 = Math.max(0, x - radius), x1 = Math.min(w, x + radius + 1);
+      var count = (x1 - x0) * (y1 - y0);
+      var aIdx = y0 * iw + x0, bIdx = y0 * iw + x1, cIdx = y1 * iw + x0, dIdx = y1 * iw + x1;
+      var meanR = (intR[dIdx] - intR[bIdx] - intR[cIdx] + intR[aIdx]) / count;
+      var meanG = (intG[dIdx] - intG[bIdx] - intG[cIdx] + intG[aIdx]) / count;
+      var meanB = (intB[dIdx] - intB[bIdx] - intB[cIdx] + intB[aIdx]) / count;
+      var dr = r - meanR, dg = g - meanG, db = b - meanB;
+      if (dr * dr + dg * dg + db * db > contrastSq) { contrast[i] = 1; continue; }
+      /* Sombra de pin/ícone: cinza sem cor, mais escuro que o entorno. */
+      var mx2 = Math.max(r, g, b);
+      var lum2 = 0.299 * r + 0.587 * g + 0.114 * b;
+      var meanLum = 0.299 * meanR + 0.587 * meanG + 0.114 * meanB;
+      if (mx2 - mn < 22 && lum2 < 240 && meanLum - lum2 > 30 - 12 * t) contrast[i] = 1;
+    }
+  }
+  var remove = new Uint8Array(n);
+  var lineOpts = { lineProtect: true, lineMinLen: 18 * s, lineMaxThick: 7.5 * s };
+  markComponents(ink, w, h, {
+    maxW: (34 + 46 * t) * s * shrink, maxH: (38 + 48 * t) * s * shrink,
+    maxArea: (1400 + 2600 * t) * s * s * shrink,
+    lineProtect: lineOpts.lineProtect, lineMinLen: lineOpts.lineMinLen, lineMaxThick: lineOpts.lineMaxThick
+  }, remove);
+  markComponents(saturated, w, h, {
+    maxW: (52 + 58 * t) * s * shrink, maxH: (62 + 66 * t) * s * shrink,
+    maxArea: (3200 + 5200 * t) * s * s * shrink,
+    lineProtect: lineOpts.lineProtect, lineMinLen: lineOpts.lineMinLen, lineMaxThick: lineOpts.lineMaxThick
+  }, remove);
+  markComponents(contrast, w, h, {
+    maxW: (46 + 52 * t) * s * shrink, maxH: (52 + 58 * t) * s * shrink,
+    maxArea: (2400 + 4200 * t) * s * s * shrink,
+    lineProtect: lineOpts.lineProtect, lineMinLen: lineOpts.lineMinLen, lineMaxThick: lineOpts.lineMaxThick
+  }, remove);
+  /* Branco pequeno encostado no removido: halo, miolo, plaquinha,
+     botão/legenda branca com ícone dentro. */
+  markComponents(white, w, h, {
+    maxW: (170 + 130 * t) * s * shrink, maxH: (95 + 75 * t) * s * shrink,
+    maxArea: (10000 + 10000 * t) * s * s * shrink,
+    adjacencyMin: 0.14
+  }, remove);
+  dilateRemove(remove, w, h, Math.max(1, Math.round(1 + 3 * t) - (shrink < 1 ? 1 : 0)));
+  fillSmallHoles(remove, w, h, (2500 + 6500 * t) * s * s);
+  inpaintPixels(px, w, h, remove);
+}
+
+/* Limpa os pixels do print mantendo só desenho e cores.
+   intensity: 0,35 Leve · 0,65 Normal · 0,95 Forte. */
+function cleanMapPixels(px, w, h, intensity) {
+  var t = clamp(intensity, 0, 1);
+  var passes = t > 0.8 ? 3 : 2;
+  for (var pass = 0; pass < passes; pass += 1) {
+    cleanPassPixels(px, w, h, pass === 0 ? t : t * 0.88, pass === 0 ? 1 : 0.82);
+  }
+}
+
+function cleanMapCanvas(source, intensity) {
+  var maxSide = 1100;
+  var scale = Math.min(1, maxSide / Math.max(source.width, source.height));
+  var w = Math.max(1, Math.round(source.width * scale));
+  var h = Math.max(1, Math.round(source.height * scale));
+  var canvas = document.createElement("canvas");
+  canvas.width = w; canvas.height = h;
+  var ctx = canvas.getContext("2d");
+  ctx.drawImage(source, 0, 0, w, h);
+  var image = ctx.getImageData(0, 0, w, h);
+  cleanMapPixels(image.data, w, h, intensity);
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}
+
+/* Pincel manual "apagar" da Etapa 1: apaga a área pintada sobre o
+   mapa limpo preenchendo com a cor do entorno, igual à limpeza. */
+function eraseMaskOnCanvas(canvas, maskCanvas) {
+  var w = canvas.width, h = canvas.height;
+  var ctx = canvas.getContext("2d");
+  var image = ctx.getImageData(0, 0, w, h);
+  var maskCtx = maskCanvas.getContext("2d");
+  var maskData = maskCtx.getImageData(0, 0, maskCanvas.width, maskCanvas.height).data;
+  var remove = new Uint8Array(w * h);
+  var mw = maskCanvas.width, mh = maskCanvas.height;
+  for (var y = 0; y < h; y += 1) {
+    var my = Math.min(mh - 1, Math.floor((y / h) * mh));
+    for (var x = 0; x < w; x += 1) {
+      var mx = Math.min(mw - 1, Math.floor((x / w) * mw));
+      if (maskData[(my * mw + mx) * 4 + 3] > 10) remove[y * w + x] = 1;
+    }
+  }
+  dilateRemove(remove, w, h, 1);
+  inpaintPixels(image.data, w, h, remove);
+  ctx.putImageData(image, 0, 0);
   return canvas;
 }
 
 function processReferenceCleaning() {
   if (!E || !E.card.referenceOriginalDataUrl) return;
   var cardId = E.card.id;
-  var intensity = E.data.workflow ? (E.data.workflow.intensity || 60) : 60;
+  var intensity = E.data.workflow ? (E.data.workflow.intensity || 65) : 65;
   E.cleaning = true;
   renderWorkflow();
   var img = new Image();
@@ -1669,6 +1972,9 @@ function processReferenceCleaning() {
         source.getContext("2d").drawImage(img, 0, 0);
         var cleaned = cleanMapCanvas(source, intensity / 100);
         if (E.data.workflow && E.data.workflow.style) recolorMapCanvas(cleaned, E.data.workflow.style);
+        if (E.brushMask) eraseMaskOnCanvas(cleaned, E.brushMask);
+        E.cleanSize = { w: cleaned.width, h: cleaned.height };
+        E.cleanUndo = []; E.cleanRedo = [];
         E.card.referenceCleanDataUrl = cleaned.toDataURL("image/jpeg", 0.86);
         if (E.data.workflow && E.data.workflow.mode !== "original") {
           E.card.referenceDataUrl = E.card.referenceCleanDataUrl;
@@ -1694,7 +2000,7 @@ function processReferenceCleaning() {
 
 function setWorkflowStage(stage, extra) {
   var next = clone(E.data);
-  next.workflow = next.workflow || { stage: 0, intensity: 60, mode: "clean" };
+  next.workflow = next.workflow || { stage: 0, intensity: 65, mode: "clean" };
   next.workflow.stage = stage;
   Object.keys(extra || {}).forEach(function (k) { next.workflow[k] = extra[k]; });
   commitData(next);
@@ -1802,7 +2108,7 @@ function applyStyleToCard(style) {
     next.roadColor = lum > 190 ? "#383838" : style.road;
   }
   next.showRefs = !style.labelsOff;
-  next.workflow = next.workflow || { stage: 3, intensity: 60, mode: "clean" };
+  next.workflow = next.workflow || { stage: 3, intensity: 65, mode: "clean" };
   next.workflow.style = style;
   commitData(next);
   renderWorkflow(); renderSettingsPanel(); updateSvg();
@@ -1810,14 +2116,96 @@ function applyStyleToCard(style) {
   if (E.card.referenceOriginalDataUrl) processReferenceCleaning();
 }
 
+function intensityName(value) {
+  return value <= 45 ? "Leve" : value <= 80 ? "Normal" : "Forte";
+}
+function cloneCanvas(source) {
+  if (!source) return null;
+  var copy = document.createElement("canvas");
+  copy.width = source.width; copy.height = source.height;
+  copy.getContext("2d").drawImage(source, 0, 0);
+  return copy;
+}
+function setCleanUrls(dataUrl) {
+  E.card.referenceCleanDataUrl = dataUrl;
+  if (!E.data.workflow || E.data.workflow.mode !== "original") {
+    E.card.referenceDataUrl = dataUrl;
+  }
+}
+function resetBrushState() {
+  if (!E) return;
+  E.brushMask = null;
+  E.cleanUndo = [];
+  E.cleanRedo = [];
+  E.brushStroke = null;
+}
+/* Aplica o traço do pincel "apagar" sobre o mapa limpo: a área pintada
+   é preenchida com a cor do entorno. O traço fica guardado na sessão e
+   é reaplicado se a intensidade mudar e a limpeza for refeita. */
+function applyBrushStroke(strokeCanvas) {
+  if (!E || !E.card.referenceCleanDataUrl) return;
+  var cardId = E.card.id;
+  var previousUrl = E.card.referenceCleanDataUrl;
+  var previousMask = cloneCanvas(E.brushMask);
+  var img = new Image();
+  img.onload = function () {
+    if (!E || E.card.id !== cardId) return;
+    var canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+    canvas.getContext("2d").drawImage(img, 0, 0);
+    eraseMaskOnCanvas(canvas, strokeCanvas);
+    if (!E.brushMask || E.brushMask.width !== canvas.width || E.brushMask.height !== canvas.height) {
+      var mask = document.createElement("canvas");
+      mask.width = canvas.width; mask.height = canvas.height;
+      if (E.brushMask) mask.getContext("2d").drawImage(E.brushMask, 0, 0, canvas.width, canvas.height);
+      E.brushMask = mask;
+    }
+    E.brushMask.getContext("2d").drawImage(strokeCanvas, 0, 0, canvas.width, canvas.height);
+    E.cleanUndo = (E.cleanUndo || []).concat([{ url: previousUrl, mask: previousMask }]).slice(-10);
+    E.cleanRedo = [];
+    E.cleanSize = { w: canvas.width, h: canvas.height };
+    setCleanUrls(canvas.toDataURL("image/jpeg", 0.88));
+    saveLibrary(true);
+    if (storageError) E.notice = storageError;
+    renderWorkflow(); updateEditorChrome(); updateSvg();
+  };
+  img.src = previousUrl;
+}
+function brushUndo() {
+  if (!E || !E.cleanUndo || E.cleanUndo.length === 0) return;
+  var entry = E.cleanUndo[E.cleanUndo.length - 1];
+  E.cleanUndo = E.cleanUndo.slice(0, -1);
+  E.cleanRedo = (E.cleanRedo || []).concat([{
+    url: E.card.referenceCleanDataUrl, mask: cloneCanvas(E.brushMask)
+  }]).slice(-10);
+  E.brushMask = cloneCanvas(entry.mask);
+  setCleanUrls(entry.url);
+  saveLibrary(true);
+  renderWorkflow(); updateSvg();
+}
+function brushRedo() {
+  if (!E || !E.cleanRedo || E.cleanRedo.length === 0) return;
+  var entry = E.cleanRedo[E.cleanRedo.length - 1];
+  E.cleanRedo = E.cleanRedo.slice(0, -1);
+  E.cleanUndo = (E.cleanUndo || []).concat([{
+    url: E.card.referenceCleanDataUrl, mask: cloneCanvas(E.brushMask)
+  }]).slice(-10);
+  E.brushMask = cloneCanvas(entry.mask);
+  setCleanUrls(entry.url);
+  saveLibrary(true);
+  renderWorkflow(); updateSvg();
+}
+
 function renderWorkflow() {
   if (!E) return;
   var box = $("#workflow-box");
   if (!box) return;
+  if (E.previewZoom === undefined) E.previewZoom = 1;
+  if (E.brushSize === undefined) E.brushSize = 56;
   var wf = E.data.workflow;
   var stage = wf ? wf.stage : 0;
   var hasRef = Boolean(E.card.referenceDataUrl);
-  var names = ["Limpeza do mapa", "Novos elementos", "Estilização e cores"];
+  var names = ["Limpeza do mapa", "Pontos de referência", "Estilização e cores"];
   var html = '<section class="panel" aria-label="Processo em 3 etapas a partir do print do Maps" style="margin-top:0.75rem">' +
     '<h2 class="small" style="margin:0">Print do Maps em 3 etapas</h2>' +
     '<ol class="wf-steps">';
@@ -1831,9 +2219,11 @@ function renderWorkflow() {
   html += "</ol>";
 
   if (stage === 0) {
-    html += '<p class="small dim" style="margin:0.6rem 0 0">Ao adicionar o print do Google Maps, o aplicativo limpa textos, ' +
-      "nomes, ícones e pins mantendo ruas, quarteirões, áreas verdes e rios (Etapa 1). Você confere e aprova antes de " +
-      "inserir os novos pontos (Etapa 2) e de estilizar as cores com as vias em preto sólido (Etapa 3).</p>" +
+    html += '<p class="small dim" style="margin:0.6rem 0 0">Ao adicionar o print do Google Maps, a <strong>Etapa 1</strong> ' +
+      "deixa no mapa <strong>somente o desenho visual e as cores</strong> — vias, quarteirões, verde, rios e demarcação — " +
+      "sem nenhuma escrita, pin, ponto de referência, ícone ou legenda. Você confere o antes/depois, ajusta a intensidade, " +
+      "retoca com o pincel apagar se sobrar algo e aprova. Na <strong>Etapa 2</strong> você adiciona, move, renomeia e remove " +
+      "os seus pontos de referência sobre o mapa limpo. Na <strong>Etapa 3</strong>, estiliza as cores.</p>" +
       '<input type="file" id="wf-file" accept="image/jpeg,image/png,image/webp" class="hidden" aria-label="Enviar print do Google Maps para a Etapa 1" />' +
       '<div class="row" style="margin-top:0.6rem">' +
       '<button type="button" class="btn btn-primary" id="wf-upload">Enviar print do Maps e limpar (Etapa 1)</button>' +
@@ -1843,30 +2233,68 @@ function renderWorkflow() {
     var mode = wf.mode === "original" ? "original" : "clean";
     var original = E.card.referenceOriginalDataUrl || E.card.referenceDataUrl;
     var clean = E.card.referenceCleanDataUrl;
-    html += '<p class="small" style="margin:0.6rem 0 0"><strong>Etapa 1 — Limpeza do mapa.</strong> ' +
+    var intensity = wf.intensity || 65;
+    var zoomPct = Math.round((E.previewZoom || 1) * 100);
+    html += '<p class="small" style="margin:0.6rem 0 0"><strong>Etapa 1 — Limpeza do mapa: só desenho e cores.</strong> ' +
       (E.cleaning ? "Limpando o print…" :
-        "Confira o antes e o depois. A limpeza é automática e aproximada: ela apaga textos, nomes, ícones, pins e legendas " +
-        "preenchendo com a cor do entorno e preservando as vias e as cores base, mas algum trecho pode sair diferente do original. " +
-        "Ajuste a intensidade se apagar demais ou de menos.") + "</p>";
+        "O depois deve ficar sem nenhuma escrita, pin, ponto de referência, ícone ou legenda — só vias, quarteirões, " +
+        "verde, rios e demarcação, nas cores do print. Confira com o zoom da prévia; se sobrar alguma letra ou ícone, " +
+        "suba a intensidade ou apague com o pincel. Se apagar desenho demais, desça a intensidade.") + "</p>";
     if (original) {
-      html += '<div class="wf-preview">' +
-        '<figure class="' + (mode === "original" ? "wf-active" : "") + '"><img src="' + esc(original) +
-        '" alt="Print original do Maps, com textos e ícones" /><figcaption>Antes (original)</figcaption></figure>' +
+      html += '<div class="row" style="margin-top:0.6rem" role="group" aria-label="Zoom da prévia antes e depois">' +
+        '<span class="small" style="font-weight:600">Zoom da prévia</span>' +
+        '<button type="button" class="btn btn-outline" id="wf-zoom-out" aria-label="Diminuir zoom da prévia" style="min-width:44px;font-size:1.15rem;font-weight:700"' +
+        (E.previewZoom <= 1 ? " disabled" : "") + ">−</button>" +
+        '<span id="wf-zoom-label" aria-live="polite" class="small" style="min-width:3.5rem;text-align:center;font-weight:700">' + zoomPct + "%</span>" +
+        '<button type="button" class="btn btn-outline" id="wf-zoom-in" aria-label="Aumentar zoom da prévia" style="min-width:44px;font-size:1.15rem;font-weight:700"' +
+        (E.previewZoom >= 3 ? " disabled" : "") + ">+</button>" +
+        '<button type="button" class="btn btn-outline" id="wf-zoom-reset">Ajustar</button>' +
+        '<span class="tiny dim">Amplie para conferir se sobrou letra, pin ou ícone.</span></div>' +
+        '<div class="wf-preview">' +
+        '<figure class="' + (mode === "original" ? "wf-active" : "") + '">' +
+        '<div class="wf-imgbox" id="wf-box-before"><img data-wf-zoomable src="' + esc(original) +
+        '" alt="Print original do Maps, com textos, pins e ícones" style="width:' + zoomPct + '%" /></div>' +
+        "<figcaption>Antes (original)</figcaption></figure>" +
         '<figure class="' + (mode === "clean" ? "wf-active" : "") + '">' +
-        (clean ? '<img src="' + esc(clean) + '" alt="Mapa limpo, sem textos, ícones e pins" />'
-               : '<p class="small dim" style="text-align:center;padding:1rem 0">Limpando…</p>') +
-        "<figcaption>Depois (mapa limpo)</figcaption></figure></div>";
+        '<div class="wf-imgbox" id="wf-box-after">' +
+        (clean
+          ? '<div class="wf-after-wrap" data-wf-zoomable style="width:' + zoomPct + '%">' +
+            '<img src="' + esc(clean) + '" alt="Mapa limpo: só desenho e cores, sem escrita, pins, ícones ou legenda" />' +
+            '<canvas id="wf-brush-canvas" aria-label="Área do pincel apagar sobre o mapa limpo" style="pointer-events:' +
+            (E.brushOn ? "auto" : "none") + '"></canvas></div>'
+          : '<p class="small dim" style="text-align:center;padding:1rem 0">Limpando…</p>') +
+        "</div><figcaption>Depois (só desenho e cores)</figcaption></figure></div>";
     }
-    html += '<label class="slider-row" style="margin-top:0.6rem">Intensidade da limpeza' +
-      '<input type="range" id="wf-intensity" aria-label="Intensidade da limpeza do mapa" min="10" max="100" step="5" value="' +
-      (wf.intensity || 60) + '"' + (E.cleaning ? " disabled" : "") + " />" +
-      '<span id="wf-intensity-value">' + (wf.intensity || 60) + "</span></label>" +
-      '<div class="row" style="margin-top:0.6rem" role="group" aria-label="Alternar antes e depois no cartão">' +
+    html += '<p class="small" style="font-weight:600;margin:0.75rem 0 0">Intensidade da limpeza</p>' +
+      '<div class="row" style="margin-top:0.4rem" role="group" aria-label="Intensidade da limpeza">' +
+      [["Leve", 35, "preserva mais desenho"], ["Normal", 65, "equilíbrio"], ["Forte", 95, "apaga até resto fraco"]].map(function (opt) {
+        var active = intensityName(intensity) === opt[0];
+        return '<button type="button" class="chip" data-wf-intensity="' + opt[1] + '" aria-pressed="' + active + '"' +
+          (E.cleaning ? " disabled" : "") + ">" + opt[0] + ' <span class="tiny" style="font-weight:400">(' + opt[2] + ")</span></button>";
+      }).join("") + "</div>" +
+      '<div style="margin-top:0.75rem;border-top:1px solid var(--border);padding-top:0.75rem">' +
+      '<p class="small" style="font-weight:600;margin:0">Retoque manual — pincel apagar</p>' +
+      '<p class="tiny dim" id="wf-brush-hint" style="margin:0.3rem 0 0">' +
+      (E.brushOn
+        ? "Pincel ligado: pinte sobre o que sobrou no mapa limpo (letra, pin, ícone) e solte para apagar — o lugar é preenchido com a cor do entorno. Desligue o pincel para rolar a prévia ampliada."
+        : "Sobrou alguma letra, pin ou ícone no depois? Ligue o pincel e pinte por cima para apagar, preenchendo com a cor do entorno. O retoque é reaplicado se você mudar a intensidade.") +
+      "</p>" +
+      '<div class="row" style="margin-top:0.5rem">' +
+      '<button type="button" class="chip" id="wf-brush-toggle" aria-pressed="' + Boolean(E.brushOn) + '"' +
+      (clean && !E.cleaning ? "" : " disabled") + ">🖌 Pincel apagar</button>" +
+      '<button type="button" class="btn btn-outline" id="wf-brush-undo" aria-label="Desfazer retoque do pincel"' +
+      (E.cleanUndo && E.cleanUndo.length ? "" : " disabled") + ">↩ Desfazer retoque</button>" +
+      '<button type="button" class="btn btn-outline" id="wf-brush-redo" aria-label="Refazer retoque do pincel"' +
+      (E.cleanRedo && E.cleanRedo.length ? "" : " disabled") + ">Refazer ↪</button></div>" +
+      '<label class="slider-row" style="margin-top:0.5rem">Tamanho do pincel' +
+      '<input type="range" id="wf-brush-size" aria-label="Tamanho do pincel apagar" min="14" max="160" step="2" value="' +
+      E.brushSize + '" /><span id="wf-brush-size-value">' + E.brushSize + "</span></label></div>" +
+      '<div class="row" style="margin-top:0.75rem" role="group" aria-label="Alternar antes e depois no cartão">' +
       '<button type="button" class="chip" id="wf-show-original" aria-pressed="' + (mode === "original") + '">Ver antes no cartão</button>' +
       '<button type="button" class="chip" id="wf-show-clean" aria-pressed="' + (mode === "clean") + '"' +
       (clean ? "" : " disabled") + ">Ver depois no cartão</button></div>" +
       '<div class="row" style="margin-top:0.75rem">' +
-      '<button type="button" class="btn btn-primary" id="wf-approve-clean"' + (E.cleaning ? " disabled" : "") +
+      '<button type="button" class="btn btn-primary btn-big" id="wf-approve-clean"' + (E.cleaning || (mode === "clean" && !clean) ? " disabled" : "") +
       ">" + (mode === "clean" ? "Aprovar mapa limpo e ir à Etapa 2" : "Usar imagem original e ir à Etapa 2") + "</button>" +
       (mode === "clean"
         ? '<button type="button" class="btn btn-outline" id="wf-use-original">Usar imagem original</button>'
@@ -1875,18 +2303,46 @@ function renderWorkflow() {
       '<p class="tiny dim" style="margin:0.5rem 0 0">Alinhe e ajuste o tamanho da imagem no painel “Imagem de referência” abaixo. ' +
       "Ela fica por baixo do desenho e não sai na impressão.</p>";
   } else if (stage === 2) {
-    var refs = 0, labels = 0, shapes = 0;
+    var refs = E.data.elements.filter(function (el) { return el.kind === "ref"; });
+    var labels = 0, shapes = 0;
     E.data.elements.forEach(function (el) {
-      if (el.kind === "ref") refs += 1;
       if (el.kind === "label") labels += 1;
       if (el.kind === "shape") shapes += 1;
     });
-    html += '<p class="small" style="margin:0.6rem 0 0"><strong>Etapa 2 — Novos elementos.</strong> ' +
-      "Mapa limpo aprovado. Agora insira os novos pontos de referência, nomes e ícones/formas nos locais certos, " +
-      "e trace as vias e a área sobre o mapa limpo. Já inseridos: " + refs + " ponto(s), " + labels +
-      " nome(s) e " + shapes + " forma(s).</p>" +
-      '<div class="row" style="margin-top:0.6rem" role="group" aria-label="Ferramentas da Etapa 2">' +
-      '<button type="button" class="chip" data-wf-tool="ref">Ponto de referência</button>' +
+    html += '<p class="small" style="margin:0.6rem 0 0"><strong>Etapa 2 — Pontos de referência.</strong> ' +
+      "Mapa limpo aprovado: agora os pontos são os seus. Toque em <strong>Adicionar ponto</strong> e depois no local exato " +
+      "do mapa limpo. Para <strong>mover</strong>, arraste no cartão o pontinho, o cotovelo da linha guia ou o nome. " +
+      "Para <strong>renomear</strong>, edite o nome na lista abaixo. Para <strong>remover</strong>, toque em Excluir — " +
+      "o Desfazer traz de volta. Já inseridos: " + refs.length + " ponto(s), " + labels + " nome(s) e " + shapes + " forma(s).</p>" +
+      '<button type="button" class="btn btn-primary btn-big" id="wf-add-ref" style="width:100%;margin-top:0.75rem">＋ Adicionar ponto de referência</button>';
+    if (refs.length === 0) {
+      html += '<p class="small dim" style="margin:0.6rem 0 0">Nenhum ponto ainda. Adicione o primeiro tocando no botão acima e depois no mapa limpo.</p>';
+    } else {
+      html += '<ul class="wf-ref-list" aria-label="Lista de pontos de referência">';
+      refs.forEach(function (el, i) {
+        var hasBend = typeof el.bendX === "number" && typeof el.bendY === "number";
+        html += '<li class="wf-ref-item' + (E.selectedId === el.id ? " wf-ref-selected" : "") + '">' +
+          '<div class="row">' +
+          '<span aria-hidden="true" style="font-size:1.1rem">●</span>' +
+          '<input class="input" data-ref-name="' + esc(el.id) + '" aria-label="Nome do ponto ' + (i + 1) +
+          '" value="' + esc(String(el.name || "").replace(/\n/g, " ")) + '" style="flex:1;min-width:0;margin-top:0" />' +
+          '<button type="button" class="btn btn-danger" data-ref-delete="' + esc(el.id) +
+          '" aria-label="Excluir ponto ' + esc(el.name || (i + 1)) + '" style="min-height:44px;font-weight:700">Excluir</button></div>' +
+          '<div class="row" style="margin-top:0.4rem">' +
+          '<button type="button" class="btn btn-outline" data-ref-select="' + esc(el.id) +
+          '">Selecionar e mover no cartão</button>' +
+          '<span class="tiny dim">' + (hasBend ? "linha guia com cotovelo" : "linha guia reta") +
+          " — arraste ponto, cotovelo e nome no cartão</span></div></li>";
+      });
+      html += "</ul>";
+    }
+    html += '<div class="row" style="margin-top:0.75rem" role="group" aria-label="Desfazer e refazer da Etapa 2">' +
+      '<button type="button" class="btn btn-primary btn-big" id="wf-undo" aria-label="Desfazer última alteração" style="flex:1"' +
+      (E.past.length ? "" : " disabled") + ">↩ Desfazer</button>" +
+      '<button type="button" class="btn btn-accent-outline btn-big" id="wf-redo" aria-label="Refazer alteração desfeita" style="flex:1;border-width:2px"' +
+      (E.future.length ? "" : " disabled") + ">Refazer ↪</button></div>" +
+      '<p class="small" style="font-weight:600;margin:0.75rem 0 0">Outros elementos sobre o mapa limpo</p>' +
+      '<div class="row" style="margin-top:0.4rem" role="group" aria-label="Ferramentas da Etapa 2">' +
       '<button type="button" class="chip" data-wf-tool="label">Nome / texto</button>' +
       '<button type="button" class="chip" id="wf-shapes">Ícone / forma</button>' +
       '<button type="button" class="chip" data-wf-tool="road">Via</button>' +
@@ -1894,7 +2350,7 @@ function renderWorkflow() {
       '<div class="row" style="margin-top:0.75rem">' +
       '<button type="button" class="btn btn-primary" id="wf-finish-2">Concluir Etapa 2</button>' +
       '<button type="button" class="btn btn-outline" id="wf-back-1">Voltar à Etapa 1 (refazer limpeza)</button></div>' +
-      '<p class="tiny dim" style="margin:0.5rem 0 0">Voltar não apaga o desenho já feito.</p>';
+      '<p class="tiny dim" style="margin:0.5rem 0 0">Voltar não apaga os pontos nem o desenho já feito.</p>';
   } else if (stage === 3) {
     html += '<p class="small" style="margin:0.6rem 0 0"><strong>Etapa 3 — Estilização e cores.</strong> ' +
       "Escolha um preset no espírito do Styling Wizard do Google Maps — fundo, quarteirões, água/verde e vias — " +
@@ -1928,7 +2384,7 @@ function renderWorkflow() {
       '<button type="button" class="btn btn-outline" id="wf-back-2">Voltar à Etapa 2</button></div>';
   } else {
     html += '<p class="small" style="margin:0.6rem 0 0"><strong>Processo concluído.</strong> ' +
-      "Mapa limpo aprovado, elementos inseridos e cores aplicadas, com as vias em preto sólido. " +
+      "Mapa limpo aprovado, pontos de referência inseridos e cores aplicadas, com as vias em preto sólido. " +
       "Você pode rever qualquer etapa sem perder o desenho, baixar a imagem do cartão ou a folha A4 abaixo.</p>" +
       '<div class="row" style="margin-top:0.6rem">' +
       '<button type="button" class="btn btn-outline" id="wf-review-1">Rever Etapa 1</button>' +
@@ -1951,13 +2407,14 @@ function renderWorkflow() {
   var cleanCurrent = $("#wf-clean-current");
   if (cleanCurrent) cleanCurrent.addEventListener("click", function () {
     if (!E.card.referenceOriginalDataUrl) E.card.referenceOriginalDataUrl = E.card.referenceDataUrl;
-    setWorkflowStage(1, { mode: "clean", intensity: 60 });
+    resetBrushState();
+    setWorkflowStage(1, { mode: "clean", intensity: 65 });
     processReferenceCleaning();
   });
 
   function setMode(mode) {
     var next = clone(E.data);
-    next.workflow = next.workflow || { stage: 1, intensity: 60 };
+    next.workflow = next.workflow || { stage: 1, intensity: 65 };
     next.workflow.mode = mode;
     E.card.referenceDataUrl = mode === "clean" && E.card.referenceCleanDataUrl
       ? E.card.referenceCleanDataUrl
@@ -1975,25 +2432,206 @@ function renderWorkflow() {
   var useClean = $("#wf-use-clean");
   if (useClean) useClean.addEventListener("click", function () { setMode("clean"); });
 
-  var intensityInput = $("#wf-intensity");
-  if (intensityInput) intensityInput.addEventListener("input", function () {
-    $("#wf-intensity-value").textContent = intensityInput.value;
-    var next = clone(E.data);
-    next.workflow = next.workflow || { stage: 1, mode: "clean" };
-    next.workflow.intensity = Number(intensityInput.value);
-    next.workflow.mode = "clean";
-    setDataWithHistory(next, "wfIntensity");
-    clearTimeout(E.cleanTimer);
-    E.cleanTimer = setTimeout(processReferenceCleaning, 450);
+  /* Zoom da prévia antes/depois, com rolagem sincronizada. */
+  function applyPreviewZoom() {
+    var pct = Math.round(E.previewZoom * 100);
+    $all("[data-wf-zoomable]", box).forEach(function (el) { el.style.width = pct + "%"; });
+    var label = $("#wf-zoom-label");
+    if (label) label.textContent = pct + "%";
+    var out = $("#wf-zoom-out"), inn = $("#wf-zoom-in");
+    if (out) out.disabled = E.previewZoom <= 1;
+    if (inn) inn.disabled = E.previewZoom >= 3;
+  }
+  var zoomOut = $("#wf-zoom-out"), zoomIn = $("#wf-zoom-in"), zoomReset = $("#wf-zoom-reset");
+  if (zoomOut) zoomOut.addEventListener("click", function () {
+    E.previewZoom = clamp(Math.round((E.previewZoom - 0.5) * 2) / 2, 1, 3); applyPreviewZoom();
   });
+  if (zoomIn) zoomIn.addEventListener("click", function () {
+    E.previewZoom = clamp(Math.round((E.previewZoom + 0.5) * 2) / 2, 1, 3); applyPreviewZoom();
+  });
+  if (zoomReset) zoomReset.addEventListener("click", function () { E.previewZoom = 1; applyPreviewZoom(); });
+  var boxBefore = $("#wf-box-before"), boxAfter = $("#wf-box-after");
+  if (boxBefore && boxAfter) {
+    var syncing = false;
+    function syncScroll(from, to) {
+      if (syncing) return;
+      syncing = true;
+      var fx = from.scrollWidth - from.clientWidth, tx = to.scrollWidth - to.clientWidth;
+      var fy = from.scrollHeight - from.clientHeight, ty = to.scrollHeight - to.clientHeight;
+      to.scrollLeft = fx > 0 ? (from.scrollLeft / fx) * tx : 0;
+      to.scrollTop = fy > 0 ? (from.scrollTop / fy) * ty : 0;
+      syncing = false;
+    }
+    boxBefore.addEventListener("scroll", function () { syncScroll(boxBefore, boxAfter); });
+    boxAfter.addEventListener("scroll", function () { syncScroll(boxAfter, boxBefore); });
+  }
+
+  $all("[data-wf-intensity]", box).forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var value = Number(btn.getAttribute("data-wf-intensity"));
+      if ((E.data.workflow && E.data.workflow.intensity) === value) return;
+      var next = clone(E.data);
+      next.workflow = next.workflow || { stage: 1, mode: "clean" };
+      next.workflow.intensity = value;
+      next.workflow.mode = "clean";
+      setDataWithHistory(next, "wfIntensity");
+      processReferenceCleaning();
+    });
+  });
+
+  /* Pincel apagar sobre o "depois". */
+  var brushToggle = $("#wf-brush-toggle");
+  var brushCanvas = $("#wf-brush-canvas");
+  if (brushToggle) brushToggle.addEventListener("click", function () {
+    E.brushOn = !E.brushOn;
+    brushToggle.setAttribute("aria-pressed", String(Boolean(E.brushOn)));
+    if (brushCanvas) {
+      brushCanvas.style.pointerEvents = E.brushOn ? "auto" : "none";
+      if (!E.brushOn) brushCanvas.getContext("2d").clearRect(0, 0, brushCanvas.width, brushCanvas.height);
+    }
+    var hint = $("#wf-brush-hint");
+    if (hint) hint.textContent = E.brushOn
+      ? "Pincel ligado: pinte sobre o que sobrou no mapa limpo (letra, pin, ícone) e solte para apagar — o lugar é preenchido com a cor do entorno. Desligue o pincel para rolar a prévia ampliada."
+      : "Sobrou alguma letra, pin ou ícone no depois? Ligue o pincel e pinte por cima para apagar, preenchendo com a cor do entorno. O retoque é reaplicado se você mudar a intensidade.";
+  });
+  var brushSize = $("#wf-brush-size");
+  if (brushSize) brushSize.addEventListener("input", function () {
+    E.brushSize = Number(brushSize.value);
+    $("#wf-brush-size-value").textContent = E.brushSize;
+  });
+  var brushUndoBtn = $("#wf-brush-undo");
+  if (brushUndoBtn) brushUndoBtn.addEventListener("click", brushUndo);
+  var brushRedoBtn = $("#wf-brush-redo");
+  if (brushRedoBtn) brushRedoBtn.addEventListener("click", brushRedo);
+  if (brushCanvas && E.card.referenceCleanDataUrl) {
+    var sizeBrushCanvas = function (w, h) {
+      if (brushCanvas.width !== w || brushCanvas.height !== h) {
+        brushCanvas.width = w; brushCanvas.height = h;
+      }
+    };
+    if (E.cleanSize) sizeBrushCanvas(E.cleanSize.w, E.cleanSize.h);
+    else {
+      var probe = new Image();
+      probe.onload = function () {
+        E.cleanSize = { w: probe.naturalWidth, h: probe.naturalHeight };
+        if (document.body.contains(brushCanvas)) sizeBrushCanvas(probe.naturalWidth, probe.naturalHeight);
+      };
+      probe.src = E.card.referenceCleanDataUrl;
+    }
+    var brushPos = function (event) {
+      var rect = brushCanvas.getBoundingClientRect();
+      return {
+        x: clamp(((event.clientX - rect.left) / rect.width) * brushCanvas.width, 0, brushCanvas.width),
+        y: clamp(((event.clientY - rect.top) / rect.height) * brushCanvas.height, 0, brushCanvas.height)
+      };
+    };
+    var drawStrokeSegment = function (from, to) {
+      var overlay = brushCanvas.getContext("2d");
+      overlay.strokeStyle = "rgba(220,40,35,0.45)";
+      overlay.lineWidth = E.brushSize;
+      overlay.lineCap = "round"; overlay.lineJoin = "round";
+      overlay.beginPath(); overlay.moveTo(from.x, from.y); overlay.lineTo(to.x, to.y); overlay.stroke();
+      var maskCtx = E.brushStroke.canvas.getContext("2d");
+      maskCtx.strokeStyle = "#000";
+      maskCtx.lineWidth = E.brushSize;
+      maskCtx.lineCap = "round"; maskCtx.lineJoin = "round";
+      maskCtx.beginPath(); maskCtx.moveTo(from.x, from.y); maskCtx.lineTo(to.x, to.y); maskCtx.stroke();
+    };
+    brushCanvas.addEventListener("pointerdown", function (event) {
+      if (!E.brushOn || E.cleaning) return;
+      event.preventDefault();
+      try { brushCanvas.setPointerCapture(event.pointerId); } catch (e) { /* segue sem captura */ }
+      var stroke = document.createElement("canvas");
+      stroke.width = brushCanvas.width; stroke.height = brushCanvas.height;
+      var pos = brushPos(event);
+      E.brushStroke = { canvas: stroke, last: pos };
+      drawStrokeSegment(pos, pos);
+    });
+    brushCanvas.addEventListener("pointermove", function (event) {
+      if (!E.brushOn) return;
+      var pos = brushPos(event);
+      if (E.brushStroke) {
+        drawStrokeSegment(E.brushStroke.last, pos);
+        E.brushStroke.last = pos;
+      } else if (event.pointerType === "mouse") {
+        var overlay = brushCanvas.getContext("2d");
+        overlay.clearRect(0, 0, brushCanvas.width, brushCanvas.height);
+        overlay.strokeStyle = "rgba(220,40,35,0.8)";
+        overlay.lineWidth = Math.max(2, brushCanvas.width / 400);
+        overlay.beginPath();
+        overlay.arc(pos.x, pos.y, E.brushSize / 2, 0, Math.PI * 2);
+        overlay.stroke();
+      }
+    });
+    var finishStroke = function () {
+      if (!E.brushStroke) return;
+      var stroke = E.brushStroke.canvas;
+      E.brushStroke = null;
+      applyBrushStroke(stroke);
+    };
+    brushCanvas.addEventListener("pointerup", finishStroke);
+    brushCanvas.addEventListener("pointercancel", finishStroke);
+  }
 
   var approve = $("#wf-approve-clean");
   if (approve) approve.addEventListener("click", function () {
-    setWorkflowStage(2, { approvedClean: !(E.data.workflow && E.data.workflow.mode === "original") });
+    var next = clone(E.data);
+    next.workflow = next.workflow || { stage: 1, intensity: 65, mode: "clean" };
+    next.workflow.stage = 2;
+    next.workflow.approvedClean = next.workflow.mode !== "original";
+    next.showRefs = true;
+    commitData(next);
+    renderWorkflow();
     E.tool = "ref"; E.draft = [];
-    E.notice = "Etapa 1 aprovada. Etapa 2: insira os pontos de referência, nomes e formas.";
+    E.notice = "Etapa 1 aprovada: mapa só com desenho e cores. Etapa 2: adicione os pontos de referência tocando no mapa limpo.";
     renderTools(); updateEditorChrome(); updateSvg();
+    var zoomBox = $("#zoom-box");
+    if (zoomBox) zoomBox.scrollIntoView({ behavior: "smooth", block: "center" });
   });
+
+  /* Etapa 2: lista de pontos (renomear, selecionar/mover, excluir). */
+  var addRef = $("#wf-add-ref");
+  if (addRef) addRef.addEventListener("click", function () {
+    E.tool = "ref"; E.draft = []; E.shapesOpen = false;
+    E.notice = "Toque no mapa limpo, no cartão acima, onde fica o ponto de referência.";
+    renderTools(); updateEditorChrome(); updateSvg();
+    var zoomBox = $("#zoom-box");
+    if (zoomBox) zoomBox.scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+  $all("[data-ref-name]", box).forEach(function (input) {
+    input.addEventListener("input", function () {
+      var id = input.getAttribute("data-ref-name");
+      patchElement(id, { name: input.value });
+      var selectedName = $("#ref-name");
+      if (selectedName && E.selectedId === id && document.activeElement !== selectedName) {
+        selectedName.value = input.value;
+      }
+    });
+  });
+  $all("[data-ref-delete]", box).forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var id = btn.getAttribute("data-ref-delete");
+      var next = clone(E.data);
+      next.elements = next.elements.filter(function (el) { return el.id !== id; });
+      commitData(next);
+      if (E.selectedId === id) E.selectedId = null;
+      E.notice = "Ponto de referência excluído. Toque em Desfazer para trazer de volta.";
+      renderSelectedPanel(); updateEditorChrome(); updateSvg();
+    });
+  });
+  $all("[data-ref-select]", box).forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      E.selectedId = btn.getAttribute("data-ref-select");
+      E.tool = "select"; E.draft = []; E.shapesOpen = false;
+      renderWorkflow(); renderTools(); renderSelectedPanel(); updateEditorChrome(); updateSvg();
+      var zoomBox = $("#zoom-box");
+      if (zoomBox) zoomBox.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  });
+  var wfUndo = $("#wf-undo");
+  if (wfUndo) wfUndo.addEventListener("click", editorUndo);
+  var wfRedo = $("#wf-redo");
+  if (wfRedo) wfRedo.addEventListener("click", editorRedo);
 
   $all("[data-wf-tool]", box).forEach(function (btn) {
     btn.addEventListener("click", function () {
@@ -2071,7 +2709,7 @@ function renderWorkflow() {
   var apply3 = $("#wf-apply-3");
   if (apply3) apply3.addEventListener("click", function () {
     var next = clone(E.data);
-    next.workflow = next.workflow || { stage: 3, intensity: 60, mode: "clean" };
+    next.workflow = next.workflow || { stage: 3, intensity: 65, mode: "clean" };
     if (!(next.workflow.style && next.workflow.style.labelsOff)) next.showRefs = true;
     next.workflow.stage = 4;
     commitData(next);
@@ -2090,7 +2728,7 @@ function renderRefPanel() {
   var html = '<details class="panel" style="margin-top:1rem"' + (hasRef ? "" : " open") + ">" +
     "<summary>Imagem de referência (print do mapa)</summary>" +
     '<div style="display:grid;gap:0.75rem;margin-top:0.75rem">' +
-    '<p class="small dim" style="margin:0">Suba o print do Google Maps com a área demarcada. Ao adicionar, o aplicativo inicia a Etapa 1: limpa textos, ícones e pins automaticamente para você conferir e aprovar. A imagem fica por baixo para você desenhar por cima e não sai na impressão nem na imagem baixada.</p>' +
+    '<p class="small dim" style="margin:0">Suba o print do Google Maps com a área demarcada. Ao adicionar, o aplicativo inicia a Etapa 1: deixa só o desenho e as cores, sem escrita, pin, ícone ou legenda, para você conferir e aprovar. A imagem fica por baixo para você desenhar por cima e não sai na impressão nem na imagem baixada.</p>' +
     '<input type="file" id="ref-file" accept="image/jpeg,image/png,image/webp" class="hidden" aria-label="Enviar imagem de referência" />' +
     '<div class="row"><button type="button" class="btn btn-primary" id="ref-upload">' +
     (hasRef ? "Trocar imagem" : "Enviar print do mapa") + "</button>" +
@@ -2120,6 +2758,8 @@ function renderRefPanel() {
     E.card.referenceDataUrl = null;
     E.card.referenceOriginalDataUrl = null;
     E.card.referenceCleanDataUrl = null;
+    resetBrushState();
+    E.cleanSize = null;
     var next = clone(E.data);
     next.ref = null;
     next.workflow = null;
@@ -2175,6 +2815,8 @@ function uploadReference(file) {
     E.card.referenceDataUrl = dataUrl;
     E.card.referenceOriginalDataUrl = dataUrl;
     E.card.referenceCleanDataUrl = null;
+    resetBrushState();
+    E.cleanSize = null;
     var mapH = H - HEADER_H;
     var fit = Math.min(W / canvas.width, mapH / canvas.height);
     var w = Math.round(canvas.width * fit), h = Math.round(canvas.height * fit);
@@ -2184,11 +2826,11 @@ function uploadReference(file) {
       w: w, h: h, opacity: 0.85, visible: true
     };
     /* Ao adicionar o print, o aplicativo decide e inicia a Etapa 1. */
-    next.workflow = { stage: 1, intensity: 60, mode: "clean" };
+    next.workflow = { stage: 1, intensity: 65, mode: "clean" };
     commitData(next);
     flushEditorSave();
     if (storageError) E.notice = storageError;
-    else E.notice = "Print adicionado. Etapa 1: limpando textos, ícones e pins — confira o antes e o depois e aprove para seguir.";
+    else E.notice = "Print adicionado. Etapa 1: deixando só desenho e cores, sem escrita, pin nem ícone — confira o antes e o depois e aprove para seguir.";
     E.tool = "reference";
     renderWorkflow(); renderTools(); renderRefPanel(); updateEditorChrome(); updateSvg();
     processReferenceCleaning();
@@ -2358,9 +3000,12 @@ function onBackgroundDown(pt) {
   }
   var el = null;
   if (E.tool === "ref") {
+    var refLx = clamp(pt.x + 150, 30, W - 260);
+    var refLy = clamp(pt.y - 50, HEADER_H + 40, H - 30);
     el = {
       id: uid(), kind: "ref", x: pt.x, y: pt.y,
-      lx: clamp(pt.x + 150, 30, W - 260), ly: clamp(pt.y - 50, HEADER_H + 40, H - 30),
+      lx: refLx, ly: refLy,
+      bendX: Math.round((pt.x + refLx) / 2), bendY: Math.round(refLy - 10),
       name: "Novo ponto", align: "start", size: 29
     };
   } else if (E.tool === "shape") {
