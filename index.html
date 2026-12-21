@@ -116,6 +116,16 @@
       ol.steps { margin: 0.75rem 0 0; padding-left: 1.25rem; }
       ol.steps li { margin-top: 0.5rem; }
       .hidden { display: none !important; }
+      .wf-steps { display: flex; gap: 0.4rem; margin: 0.75rem 0 0; padding: 0; list-style: none; }
+      .wf-step { flex: 1; border-radius: 0.6rem; border: 1px solid var(--border); background: var(--bg); padding: 0.5rem 0.4rem; text-align: center; font-size: 0.78rem; font-weight: 600; color: var(--dim); }
+      .wf-step .wf-num { display: block; font-size: 1rem; font-weight: 800; }
+      .wf-step[aria-current="step"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+      .wf-step.wf-done { background: var(--accent-soft); color: var(--text); }
+      .wf-preview { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; margin-top: 0.6rem; }
+      .wf-preview figure { margin: 0; }
+      .wf-preview img { display: block; width: 100%; height: auto; border-radius: 0.6rem; outline: 1px solid var(--border); background: #fff; }
+      .wf-preview figcaption { font-size: 0.78rem; font-weight: 700; text-align: center; margin-top: 0.3rem; }
+      .wf-preview .wf-active img { outline: 3px solid var(--accent); }
       @media print { body { background: #fff; } }
     </style>
   </head>
@@ -151,9 +161,9 @@ function $all(sel, root) { return Array.prototype.slice.call((root || document).
 
 function defaultData(locality, number) {
   return {
-    locality: locality, number: number, bg: "#cfe8c9", areaColor: "#f7b267",
+    locality: locality, number: number, bg: "#cfe8c9", areaColor: "#f7b267", roadColor: "#111111",
     showRefs: true, showRoadBox: false, roadBox: "", roadBoxX: 925, roadBoxY: 600,
-    elements: [], ref: null
+    elements: [], ref: null, workflow: null
   };
 }
 function normalizeData(raw, locality, number) {
@@ -165,6 +175,7 @@ function normalizeData(raw, locality, number) {
   out.elements = out.elements.filter(function (el) { return el && typeof el === "object" && el.kind; });
   out.elements.forEach(function (el) { if (!el.id) el.id = uid(); });
   if (out.ref && (typeof out.ref !== "object" || typeof out.ref.w !== "number")) out.ref = null;
+  if (!out.workflow || typeof out.workflow !== "object" || typeof out.workflow.stage !== "number") out.workflow = null;
   return out;
 }
 function pointsAttr(points) { return points.map(function (p) { return p.x + "," + p.y; }).join(" "); }
@@ -394,6 +405,10 @@ function normalizeCard(raw) {
     data: normalizeData(raw.data, locality, number),
     referenceDataUrl: typeof raw.referenceDataUrl === "string" && raw.referenceDataUrl.indexOf("data:image/") === 0
       ? raw.referenceDataUrl : null,
+    referenceOriginalDataUrl: typeof raw.referenceOriginalDataUrl === "string" && raw.referenceOriginalDataUrl.indexOf("data:image/") === 0
+      ? raw.referenceOriginalDataUrl : null,
+    referenceCleanDataUrl: typeof raw.referenceCleanDataUrl === "string" && raw.referenceCleanDataUrl.indexOf("data:image/") === 0
+      ? raw.referenceCleanDataUrl : null,
     updatedAt: raw.updatedAt || new Date().toISOString()
   };
 }
@@ -513,7 +528,7 @@ function cardSvg(data, opts) {
   /* Vias. */
   data.elements.forEach(function (el) {
     if (el.kind !== "road") return;
-    out.push('<polyline points="' + pointsAttr(el.points) + '" fill="none" stroke="#111" stroke-width="' +
+    out.push('<polyline points="' + pointsAttr(el.points) + '" fill="none" stroke="' + esc(data.roadColor || "#111111") + '" stroke-width="' +
       el.width + '" stroke-linecap="round" stroke-linejoin="round"' +
       (el.dashed ? ' stroke-dasharray="16 12"' : "") + ' pointer-events="none"/>');
   });
@@ -746,8 +761,13 @@ function renderLibrary() {
     '<details class="panel" style="margin-top:2rem"><summary>Como usar — passo a passo</summary>' +
     '<ol class="steps small">' +
     "<li>Toque em um cartão para abrir o editor, ou crie um novo com a localidade e o número do território.</li>" +
-    "<li>No painel <strong>Imagem de referência</strong>, suba o print do Google Maps com a área demarcada. " +
-    "Ela fica por baixo do desenho e <strong>não sai</strong> na impressão nem na imagem baixada.</li>" +
+    "<li>Suba o print do Google Maps com a área demarcada (painel <strong>Print do Maps em 3 etapas</strong> ou " +
+    "<strong>Imagem de referência</strong>). Ao adicionar, o aplicativo inicia a <strong>Etapa 1</strong>: limpa textos, nomes, " +
+    "ícones e pins mantendo ruas, quarteirões, áreas verdes e rios. Confira o antes/depois, ajuste a intensidade e aprove o mapa limpo " +
+    "(ou use a imagem original). A referência fica por baixo do desenho e <strong>não sai</strong> na impressão nem na imagem baixada.</li>" +
+    "<li>Na <strong>Etapa 2</strong>, insira os novos pontos de referência, nomes e formas e conclua. Na <strong>Etapa 3</strong>, " +
+    "escolha a paleta do fundo e dos quarteirões — as vias ficam em preto sólido — e toque em Aplicar e concluir. " +
+    "Dá para voltar de etapa sem perder o desenho.</li>" +
     "<li>Com a ferramenta <strong>Área</strong>, toque nos cantos acompanhando o contorno indicado. " +
     "Com <strong>Via</strong>, trace cada rua/estrada sobre o print — só o que está na referência, sem inventar ruas nem ligações.</li>" +
     "<li>Adicione os <strong>pontos de referência</strong> e os <strong>nomes de vias</strong>, arrastando cada nome até ficar legível. " +
@@ -1024,6 +1044,7 @@ function renderEditor(cardId) {
     '<p class="tiny dim" style="text-align:center;margin:0.35rem 0 0">Cartão de 14,5 × 9 cm — o desenho fica dentro do cartão, sem cortar o cabeçalho.</p>' +
     '<p id="scope-banner" class="small" style="margin:0.5rem 0 0;border-radius:0.5rem;background:var(--accent-soft);padding:0.5rem 0.75rem;text-align:center;font-weight:600"></p>' +
     '<div id="scope-box"></div>' +
+    '<div id="workflow-box"></div>' +
 
     '<div class="row" style="margin-top:0.75rem" role="group" aria-label="Desfazer e refazer">' +
     '<button type="button" class="btn btn-primary btn-big" id="undo-btn" aria-label="Desfazer última alteração" style="flex:1">↩ Desfazer</button>' +
@@ -1066,6 +1087,7 @@ function renderEditor(cardId) {
 
   bindZoomGestures();
   bindSvgPointer();
+  renderWorkflow();
   renderTools();
   renderSelectedPanel();
   renderRefPanel();
@@ -1199,6 +1221,7 @@ function pushHistory(snapshot) {
 function commitData(next) {
   pushHistory(JSON.stringify(E.data));
   setEditorData(next);
+  if (E.data.workflow && E.data.workflow.stage === 2) renderWorkflow();
 }
 function setDataWithHistory(next, key) {
   var now = Date.now();
@@ -1213,7 +1236,7 @@ function editorUndo() {
   E.future = [JSON.stringify(E.data)].concat(E.future).slice(0, 80);
   E.draft = []; E.selectedId = null;
   setEditorData(JSON.parse(previous));
-  renderTools(); renderSelectedPanel(); renderSettingsPanel(); renderRefPanel(); updateEditorChrome();
+  renderWorkflow(); renderTools(); renderSelectedPanel(); renderSettingsPanel(); renderRefPanel(); updateEditorChrome();
 }
 function editorRedo() {
   var next = E.future[0];
@@ -1222,7 +1245,7 @@ function editorRedo() {
   E.past = E.past.concat([JSON.stringify(E.data)]).slice(-80);
   E.draft = []; E.selectedId = null;
   setEditorData(JSON.parse(next));
-  renderTools(); renderSelectedPanel(); renderSettingsPanel(); renderRefPanel(); updateEditorChrome();
+  renderWorkflow(); renderTools(); renderSelectedPanel(); renderSettingsPanel(); renderRefPanel(); updateEditorChrome();
 }
 function patchElement(id, patch) {
   var next = clone(E.data);
@@ -1490,13 +1513,584 @@ function renderSelectedPanel() {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* Processo em 3 etapas ao adicionar o print do Google Maps:          */
+/* 1) Limpeza automática no navegador (canvas): remove textos, nomes, */
+/*    ícones, pins e legendas mantendo vias, quarteirões, áreas       */
+/*    verdes, rios e cores base. É aproximada: conferir antes/depois. */
+/* 2) Inserção de novos pontos/textos com as ferramentas do editor.   */
+/* 3) Estilização: paleta de fundo/quarteirões, vias em preto sólido. */
+/* ------------------------------------------------------------------ */
+function markSmallComponents(mask, w, h, maxW, maxH, maxArea, remove) {
+  var visited = new Uint8Array(w * h);
+  var stack = new Int32Array(w * h);
+  var members = [];
+  for (var start = 0; start < w * h; start += 1) {
+    if (!mask[start] || visited[start]) continue;
+    var sp = 0;
+    stack[sp] = start; sp += 1; visited[start] = 1;
+    members.length = 0;
+    var minX = w, maxX = 0, minY = h, maxY = 0;
+    while (sp > 0) {
+      sp -= 1;
+      var idx = stack[sp];
+      members.push(idx);
+      var x = idx % w, y = (idx / w) | 0;
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (x > 0 && mask[idx - 1] && !visited[idx - 1]) { visited[idx - 1] = 1; stack[sp] = idx - 1; sp += 1; }
+      if (x < w - 1 && mask[idx + 1] && !visited[idx + 1]) { visited[idx + 1] = 1; stack[sp] = idx + 1; sp += 1; }
+      if (y > 0 && mask[idx - w] && !visited[idx - w]) { visited[idx - w] = 1; stack[sp] = idx - w; sp += 1; }
+      if (y < h - 1 && mask[idx + w] && !visited[idx + w]) { visited[idx + w] = 1; stack[sp] = idx + w; sp += 1; }
+    }
+    /* Componentes longos/grandes são vias, rios, parques: preservar.
+       Pequenos e isolados são letras, ícones, pins e halos: remover. */
+    if (maxX - minX + 1 <= maxW && maxY - minY + 1 <= maxH && members.length <= maxArea) {
+      for (var i = 0; i < members.length; i += 1) remove[members[i]] = 1;
+    }
+  }
+}
+
+function cleanMapCanvas(source, intensity) {
+  var t = clamp(intensity, 0, 1);
+  var maxSide = 1100;
+  var scale = Math.min(1, maxSide / Math.max(source.width, source.height));
+  var w = Math.max(1, Math.round(source.width * scale));
+  var h = Math.max(1, Math.round(source.height * scale));
+  var canvas = document.createElement("canvas");
+  canvas.width = w; canvas.height = h;
+  var ctx = canvas.getContext("2d");
+  ctx.drawImage(source, 0, 0, w, h);
+  var image = ctx.getImageData(0, 0, w, h);
+  var px = image.data;
+  var n = w * h;
+  var ink = new Uint8Array(n), saturated = new Uint8Array(n), halo = new Uint8Array(n);
+  var inkLum = 95 + 70 * t;          /* letras e contornos escuros */
+  var satThresh = 0.52 - 0.24 * t;   /* pins e ícones bem coloridos */
+  var haloMin = 244 - 16 * t;        /* halo branco em volta dos textos */
+  for (var i = 0; i < n; i += 1) {
+    var r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
+    var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    var lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    var sat = mx === 0 ? 0 : (mx - mn) / mx;
+    if (lum < inkLum) ink[i] = 1;
+    if (sat > satThresh && mx > 70) saturated[i] = 1;
+    if (mn > haloMin && sat < 0.08) halo[i] = 1;
+  }
+  var s = clamp(w / 1100, 0.55, 1.1);
+  var remove = new Uint8Array(n);
+  markSmallComponents(ink, w, h, (26 + 30 * t) * s, (30 + 34 * t) * s, (900 + 1700 * t) * s * s, remove);
+  markSmallComponents(saturated, w, h, (44 + 38 * t) * s, (54 + 42 * t) * s, (2600 + 3200 * t) * s * s, remove);
+  if (t > 0.2) markSmallComponents(halo, w, h, 150 * s, (34 + 18 * t) * s, 4500 * s * s, remove);
+
+  /* Preenchimento uniforme: cada pixel removido recebe a cor do entorno
+     mais próximo (busca em largura a partir das bordas do buraco). */
+  var sourceIdx = new Int32Array(n).fill(-1);
+  var queue = new Int32Array(n);
+  var qHead = 0, qTail = 0;
+  for (var j = 0; j < n; j += 1) {
+    if (remove[j]) continue;
+    var jx = j % w, jy = (j / w) | 0;
+    if ((jx > 0 && remove[j - 1]) || (jx < w - 1 && remove[j + 1]) ||
+        (jy > 0 && remove[j - w]) || (jy < h - 1 && remove[j + w])) {
+      sourceIdx[j] = j; queue[qTail] = j; qTail += 1;
+    }
+  }
+  while (qHead < qTail) {
+    var cur = queue[qHead]; qHead += 1;
+    var cx = cur % w, cy = (cur / w) | 0;
+    var nb = [cx > 0 ? cur - 1 : -1, cx < w - 1 ? cur + 1 : -1, cy > 0 ? cur - w : -1, cy < h - 1 ? cur + w : -1];
+    for (var k = 0; k < 4; k += 1) {
+      var m = nb[k];
+      if (m >= 0 && remove[m] && sourceIdx[m] === -1) {
+        sourceIdx[m] = sourceIdx[cur]; queue[qTail] = m; qTail += 1;
+      }
+    }
+  }
+  for (var p = 0; p < n; p += 1) {
+    if (remove[p] && sourceIdx[p] >= 0) {
+      px[p * 4] = px[sourceIdx[p] * 4];
+      px[p * 4 + 1] = px[sourceIdx[p] * 4 + 1];
+      px[p * 4 + 2] = px[sourceIdx[p] * 4 + 2];
+    }
+  }
+  /* Suaviza só as áreas preenchidas, para o remendo sumir. */
+  for (var iter = 0; iter < 6; iter += 1) {
+    var copy = new Uint8ClampedArray(px);
+    for (var q = 0; q < n; q += 1) {
+      if (!remove[q]) continue;
+      var qx = q % w, qy = (q / w) | 0;
+      var sumR = 0, sumG = 0, sumB = 0, count = 0;
+      var around = [q, qx > 0 ? q - 1 : q, qx < w - 1 ? q + 1 : q, qy > 0 ? q - w : q, qy < h - 1 ? q + w : q];
+      for (var a = 0; a < around.length; a += 1) {
+        sumR += copy[around[a] * 4]; sumG += copy[around[a] * 4 + 1]; sumB += copy[around[a] * 4 + 2]; count += 1;
+      }
+      px[q * 4] = sumR / count; px[q * 4 + 1] = sumG / count; px[q * 4 + 2] = sumB / count;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+  /* Suavização leve geral usando o próprio canvas (rápido no celular). */
+  try {
+    var blurCanvas = document.createElement("canvas");
+    blurCanvas.width = w; blurCanvas.height = h;
+    var blurCtx = blurCanvas.getContext("2d");
+    blurCtx.filter = "blur(1px)";
+    blurCtx.drawImage(canvas, 0, 0);
+    ctx.globalAlpha = 0.35 + 0.3 * t;
+    ctx.drawImage(blurCanvas, 0, 0);
+    ctx.globalAlpha = 1;
+  } catch (e) { /* sem blur do canvas, segue só com as cores chapadas */ }
+  /* Cores um pouco mais chapadas, tipo mapa vetorizado liso. */
+  var flat = ctx.getImageData(0, 0, w, h);
+  var fp = flat.data;
+  var step = 6 + 8 * t;
+  for (var f = 0; f < fp.length; f += 4) {
+    fp[f] = fp[f] * 0.55 + Math.round(fp[f] / step) * step * 0.45;
+    fp[f + 1] = fp[f + 1] * 0.55 + Math.round(fp[f + 1] / step) * step * 0.45;
+    fp[f + 2] = fp[f + 2] * 0.55 + Math.round(fp[f + 2] / step) * step * 0.45;
+  }
+  ctx.putImageData(flat, 0, 0);
+  return canvas;
+}
+
+function processReferenceCleaning() {
+  if (!E || !E.card.referenceOriginalDataUrl) return;
+  var cardId = E.card.id;
+  var intensity = E.data.workflow ? (E.data.workflow.intensity || 60) : 60;
+  E.cleaning = true;
+  renderWorkflow();
+  var img = new Image();
+  img.onload = function () {
+    setTimeout(function () {
+      if (!E || E.card.id !== cardId) return;
+      try {
+        var source = document.createElement("canvas");
+        source.width = img.naturalWidth; source.height = img.naturalHeight;
+        source.getContext("2d").drawImage(img, 0, 0);
+        var cleaned = cleanMapCanvas(source, intensity / 100);
+        if (E.data.workflow && E.data.workflow.style) recolorMapCanvas(cleaned, E.data.workflow.style);
+        E.card.referenceCleanDataUrl = cleaned.toDataURL("image/jpeg", 0.86);
+        if (E.data.workflow && E.data.workflow.mode !== "original") {
+          E.card.referenceDataUrl = E.card.referenceCleanDataUrl;
+        }
+        E.cleaning = false;
+        saveLibrary(true);
+        if (storageError) E.notice = storageError;
+        renderWorkflow(); renderRefPanel(); updateEditorChrome(); updateSvg();
+      } catch (e) {
+        E.cleaning = false;
+        E.notice = "Não foi possível limpar esse print automaticamente. Você pode usar a imagem original e desenhar por cima.";
+        renderWorkflow(); updateEditorChrome();
+      }
+    }, 30);
+  };
+  img.onerror = function () {
+    if (!E || E.card.id !== cardId) return;
+    E.cleaning = false;
+    renderWorkflow();
+  };
+  img.src = E.card.referenceOriginalDataUrl;
+}
+
+function setWorkflowStage(stage, extra) {
+  var next = clone(E.data);
+  next.workflow = next.workflow || { stage: 0, intensity: 60, mode: "clean" };
+  next.workflow.stage = stage;
+  Object.keys(extra || {}).forEach(function (k) { next.workflow[k] = extra[k]; });
+  commitData(next);
+  renderWorkflow(); updateSvg();
+}
+
+/* Presets equivalentes aos temas do Styling Wizard do Google Maps,
+   aplicados sem chave de API: cores do cartão + recoloração do mapa limpo. */
+var STYLE_PRESETS = [
+  { name: "Modelo verde e laranja", bg: "#cfe8c9", area: "#f7b267", road: "#111111", water: "#aad3df", park: "#a9d6a5" },
+  { name: "Limpo sem rótulos", bg: "#f5f5f5", area: "#f7b267", road: "#383838", water: "#aad3df", park: "#c8e6c9", labelsOff: true },
+  { name: "Vias pretas sobre fundo claro", bg: "#ffffff", area: "#fde68a", road: "#000000", water: "#bfdbfe", park: "#bbf7d0" },
+  { name: "Branco e laranja", bg: "#ffffff", area: "#f7b267", road: "#111111", water: "#aad3df", park: "#c8e6c9" },
+  { name: "Verde claro e amarelo", bg: "#dff2d0", area: "#fde68a", road: "#1e4d2e", water: "#93c5fd", park: "#86efac" },
+  { name: "Areia e vermelho suave", bg: "#fdf6d8", area: "#fca5a5", road: "#5b4636", water: "#a8c3bc", park: "#b5c99a" },
+  { name: "Retrô sépia", bg: "#ebe3cd", area: "#d9a05b", road: "#5b4636", water: "#a8c3bc", park: "#b5c99a" },
+  { name: "Azul e verde (água e parques)", bg: "#e8f4f8", area: "#fca5a5", road: "#334155", water: "#7dd3fc", park: "#86efac" }
+];
+
+function hexToRgb(hex) {
+  var m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ""));
+  if (!m) return null;
+  var v = parseInt(m[1], 16);
+  return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+}
+/* Recolore o mapa limpo no espírito do Styling Wizard: água, verde,
+   vias (brancas/rodovias) e fundo recebem as cores do estilo. */
+function recolorMapCanvas(canvas, style) {
+  var ctx = canvas.getContext("2d");
+  var image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  var px = image.data;
+  var bg = hexToRgb(style.bg), road = hexToRgb(style.road);
+  var water = hexToRgb(style.water), park = hexToRgb(style.park);
+  for (var i = 0; i < px.length; i += 4) {
+    var r = px[i], g = px[i + 1], b = px[i + 2];
+    var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    var sat = mx === 0 ? 0 : (mx - mn) / mx;
+    var target = null, amount = 0;
+    if (water && b > r + 12 && b >= g - 6 && sat > 0.07) { target = water; amount = 0.85; }
+    else if (park && g > r + 10 && g > b + 5) { target = park; amount = 0.8; }
+    else if (road && mn > 247 && sat < 0.1) { target = road; amount = 0.92; }
+    else if (road && sat > 0.28 && r > g && g > b) { target = road; amount = 0.75; }
+    else if (bg) { target = bg; amount = 0.32; }
+    if (target) {
+      px[i] = r * (1 - amount) + target[0] * amount;
+      px[i + 1] = g * (1 - amount) + target[1] * amount;
+      px[i + 2] = b * (1 - amount) + target[2] * amount;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}
+/* Traduz o JSON exportado do Styling Wizard para as cores do cartão.
+   Sem chave de API: a chave só seria necessária para o mapa interativo
+   do Google, que este aplicativo não usa. */
+function parseWizardStyle(text) {
+  var rules = JSON.parse(text);
+  if (!Array.isArray(rules)) throw new Error("formato");
+  var style = {}, notes = [], ignored = 0;
+  var roadPriority = { road: 1, "road.highway": 2, "road.arterial": 3, "road.local": 4 };
+  var bestRoad = 99;
+  rules.forEach(function (rule) {
+    if (!rule || typeof rule !== "object") { ignored += 1; return; }
+    var feature = String(rule.featureType || "all");
+    var element = String(rule.elementType || "all");
+    var stylers = Array.isArray(rule.stylers) ? rule.stylers : [];
+    var color = null, visibility = null;
+    stylers.forEach(function (styler) {
+      if (styler && typeof styler.color === "string" && hexToRgb(styler.color)) color = styler.color.toLowerCase();
+      if (styler && typeof styler.visibility === "string") visibility = styler.visibility;
+    });
+    var isLabels = element.indexOf("labels") === 0;
+    if (visibility === "off" && (isLabels || feature === "poi" || feature.indexOf("poi.") === 0 ||
+        feature === "transit" || feature.indexOf("transit.") === 0)) {
+      style.labelsOff = true;
+      notes.push("rótulos/POI/transporte ocultos (" + feature + ")");
+      return;
+    }
+    if (!color) { ignored += 1; return; }
+    if (feature === "water") { style.water = color; notes.push("água " + color); }
+    else if (feature === "poi.park") { style.park = color; notes.push("parques/verde " + color); }
+    else if (feature === "landscape" || feature === "landscape.natural" || feature === "landscape.man_made") {
+      if (!style.bg || feature === "landscape") { style.bg = color; }
+      notes.push("fundo/paisagem " + color);
+    } else if (roadPriority[feature] && !isLabels) {
+      if (roadPriority[feature] < bestRoad) { bestRoad = roadPriority[feature]; style.road = color; }
+      notes.push("vias " + color);
+    } else if (feature === "all" && !isLabels) {
+      if (!style.bg) style.bg = color;
+      notes.push("cor geral " + color);
+    } else ignored += 1;
+  });
+  if (Object.keys(style).length === 0) throw new Error("sem-regras");
+  return { style: style, notes: notes, ignored: ignored };
+}
+function applyStyleToCard(style) {
+  var next = clone(E.data);
+  if (style.bg) next.bg = style.bg;
+  if (style.area) next.areaColor = style.area;
+  if (style.road) {
+    /* No Wizard a via costuma ser branca sobre fundo cinza; no cartão ela
+       precisa de contraste para imprimir, então via clara vira cinza escuro. */
+    var rgb = hexToRgb(style.road);
+    var lum = rgb ? 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2] : 0;
+    next.roadColor = lum > 190 ? "#383838" : style.road;
+  }
+  next.showRefs = !style.labelsOff;
+  next.workflow = next.workflow || { stage: 3, intensity: 60, mode: "clean" };
+  next.workflow.style = style;
+  commitData(next);
+  renderWorkflow(); renderSettingsPanel(); updateSvg();
+  /* Recolore o mapa limpo por baixo com o mesmo estilo. */
+  if (E.card.referenceOriginalDataUrl) processReferenceCleaning();
+}
+
+function renderWorkflow() {
+  if (!E) return;
+  var box = $("#workflow-box");
+  if (!box) return;
+  var wf = E.data.workflow;
+  var stage = wf ? wf.stage : 0;
+  var hasRef = Boolean(E.card.referenceDataUrl);
+  var names = ["Limpeza do mapa", "Novos elementos", "Estilização e cores"];
+  var html = '<section class="panel" aria-label="Processo em 3 etapas a partir do print do Maps" style="margin-top:0.75rem">' +
+    '<h2 class="small" style="margin:0">Print do Maps em 3 etapas</h2>' +
+    '<ol class="wf-steps">';
+  names.forEach(function (name, i) {
+    var n = i + 1;
+    var current = stage === n || (stage === 0 && n === 1);
+    html += '<li class="wf-step' + (stage > n ? " wf-done" : "") + '"' +
+      (current ? ' aria-current="step"' : "") + '><span class="wf-num">' +
+      (stage > n ? "✓" : n) + "</span>" + esc(name) + "</li>";
+  });
+  html += "</ol>";
+
+  if (stage === 0) {
+    html += '<p class="small dim" style="margin:0.6rem 0 0">Ao adicionar o print do Google Maps, o aplicativo limpa textos, ' +
+      "nomes, ícones e pins mantendo ruas, quarteirões, áreas verdes e rios (Etapa 1). Você confere e aprova antes de " +
+      "inserir os novos pontos (Etapa 2) e de estilizar as cores com as vias em preto sólido (Etapa 3).</p>" +
+      '<input type="file" id="wf-file" accept="image/jpeg,image/png,image/webp" class="hidden" aria-label="Enviar print do Google Maps para a Etapa 1" />' +
+      '<div class="row" style="margin-top:0.6rem">' +
+      '<button type="button" class="btn btn-primary" id="wf-upload">Enviar print do Maps e limpar (Etapa 1)</button>' +
+      (hasRef ? '<button type="button" class="btn btn-accent-outline" id="wf-clean-current">Limpar o print atual (Etapa 1)</button>' : "") +
+      "</div>";
+  } else if (stage === 1) {
+    var mode = wf.mode === "original" ? "original" : "clean";
+    var original = E.card.referenceOriginalDataUrl || E.card.referenceDataUrl;
+    var clean = E.card.referenceCleanDataUrl;
+    html += '<p class="small" style="margin:0.6rem 0 0"><strong>Etapa 1 — Limpeza do mapa.</strong> ' +
+      (E.cleaning ? "Limpando o print…" :
+        "Confira o antes e o depois. A limpeza é automática e aproximada: ela apaga textos, nomes, ícones, pins e legendas " +
+        "preenchendo com a cor do entorno e preservando as vias e as cores base, mas algum trecho pode sair diferente do original. " +
+        "Ajuste a intensidade se apagar demais ou de menos.") + "</p>";
+    if (original) {
+      html += '<div class="wf-preview">' +
+        '<figure class="' + (mode === "original" ? "wf-active" : "") + '"><img src="' + esc(original) +
+        '" alt="Print original do Maps, com textos e ícones" /><figcaption>Antes (original)</figcaption></figure>' +
+        '<figure class="' + (mode === "clean" ? "wf-active" : "") + '">' +
+        (clean ? '<img src="' + esc(clean) + '" alt="Mapa limpo, sem textos, ícones e pins" />'
+               : '<p class="small dim" style="text-align:center;padding:1rem 0">Limpando…</p>') +
+        "<figcaption>Depois (mapa limpo)</figcaption></figure></div>";
+    }
+    html += '<label class="slider-row" style="margin-top:0.6rem">Intensidade da limpeza' +
+      '<input type="range" id="wf-intensity" aria-label="Intensidade da limpeza do mapa" min="10" max="100" step="5" value="' +
+      (wf.intensity || 60) + '"' + (E.cleaning ? " disabled" : "") + " />" +
+      '<span id="wf-intensity-value">' + (wf.intensity || 60) + "</span></label>" +
+      '<div class="row" style="margin-top:0.6rem" role="group" aria-label="Alternar antes e depois no cartão">' +
+      '<button type="button" class="chip" id="wf-show-original" aria-pressed="' + (mode === "original") + '">Ver antes no cartão</button>' +
+      '<button type="button" class="chip" id="wf-show-clean" aria-pressed="' + (mode === "clean") + '"' +
+      (clean ? "" : " disabled") + ">Ver depois no cartão</button></div>" +
+      '<div class="row" style="margin-top:0.75rem">' +
+      '<button type="button" class="btn btn-primary" id="wf-approve-clean"' + (E.cleaning ? " disabled" : "") +
+      ">" + (mode === "clean" ? "Aprovar mapa limpo e ir à Etapa 2" : "Usar imagem original e ir à Etapa 2") + "</button>" +
+      (mode === "clean"
+        ? '<button type="button" class="btn btn-outline" id="wf-use-original">Usar imagem original</button>'
+        : '<button type="button" class="btn btn-outline" id="wf-use-clean"' + (clean ? "" : " disabled") + ">Usar mapa limpo</button>") +
+      "</div>" +
+      '<p class="tiny dim" style="margin:0.5rem 0 0">Alinhe e ajuste o tamanho da imagem no painel “Imagem de referência” abaixo. ' +
+      "Ela fica por baixo do desenho e não sai na impressão.</p>";
+  } else if (stage === 2) {
+    var refs = 0, labels = 0, shapes = 0;
+    E.data.elements.forEach(function (el) {
+      if (el.kind === "ref") refs += 1;
+      if (el.kind === "label") labels += 1;
+      if (el.kind === "shape") shapes += 1;
+    });
+    html += '<p class="small" style="margin:0.6rem 0 0"><strong>Etapa 2 — Novos elementos.</strong> ' +
+      "Mapa limpo aprovado. Agora insira os novos pontos de referência, nomes e ícones/formas nos locais certos, " +
+      "e trace as vias e a área sobre o mapa limpo. Já inseridos: " + refs + " ponto(s), " + labels +
+      " nome(s) e " + shapes + " forma(s).</p>" +
+      '<div class="row" style="margin-top:0.6rem" role="group" aria-label="Ferramentas da Etapa 2">' +
+      '<button type="button" class="chip" data-wf-tool="ref">Ponto de referência</button>' +
+      '<button type="button" class="chip" data-wf-tool="label">Nome / texto</button>' +
+      '<button type="button" class="chip" id="wf-shapes">Ícone / forma</button>' +
+      '<button type="button" class="chip" data-wf-tool="road">Via</button>' +
+      '<button type="button" class="chip" data-wf-tool="area">Área</button></div>' +
+      '<div class="row" style="margin-top:0.75rem">' +
+      '<button type="button" class="btn btn-primary" id="wf-finish-2">Concluir Etapa 2</button>' +
+      '<button type="button" class="btn btn-outline" id="wf-back-1">Voltar à Etapa 1 (refazer limpeza)</button></div>' +
+      '<p class="tiny dim" style="margin:0.5rem 0 0">Voltar não apaga o desenho já feito.</p>';
+  } else if (stage === 3) {
+    html += '<p class="small" style="margin:0.6rem 0 0"><strong>Etapa 3 — Estilização e cores.</strong> ' +
+      "Escolha um preset no espírito do Styling Wizard do Google Maps — fundo, quarteirões, água/verde e vias — " +
+      "ou cole o JSON de estilo exportado de lá. O estilo vale para o cartão e recolore o mapa limpo por baixo. " +
+      "Não precisa de chave da Google Maps API nem de custo: a chave só seria necessária para o mapa interativo do Google, que aqui não é usado. " +
+      "A escolha aparece no cartão na hora; confirme em “Aplicar e concluir”.</p>" +
+      '<div class="row" style="margin-top:0.6rem" role="group" aria-label="Paletas de cores">';
+    STYLE_PRESETS.forEach(function (preset, i) {
+      var activePreset = E.data.bg === preset.bg && E.data.areaColor === preset.area;
+      html += '<button type="button" class="chip" data-wf-preset="' + i + '" aria-pressed="' + activePreset + '">' +
+        '<span aria-hidden="true" style="display:inline-block;width:0.9rem;height:0.9rem;border-radius:0.25rem;vertical-align:-0.15rem;' +
+        "background:linear-gradient(135deg," + preset.bg + " 50%," + preset.area + ' 50%);outline:1px solid rgba(0,0,0,0.3)"></span> ' +
+        esc(preset.name) + "</button>";
+    });
+    html += "</div>" +
+      '<div class="row" style="margin-top:0.6rem;gap:1rem">' +
+      '<label class="row small">Fundo personalizado <input type="color" class="color-input" id="wf-bg-color" aria-label="Cor personalizada do fundo" value="' + esc(E.data.bg) + '" /></label>' +
+      '<label class="row small">Quarteirões <input type="color" class="color-input" id="wf-area-color" aria-label="Cor personalizada dos quarteirões" value="' + esc(E.data.areaColor) + '" /></label>' +
+      '<label class="row small">Vias <input type="color" class="color-input" id="wf-road-color" aria-label="Cor personalizada das vias" value="' + esc(E.data.roadColor || "#111111") + '" /></label></div>' +
+      '<div style="margin-top:0.9rem;border-top:1px solid var(--border);padding-top:0.75rem">' +
+      '<p class="small" style="font-weight:600;margin:0">Styling Wizard do Google Maps</p>' +
+      '<p class="small dim" style="margin:0.4rem 0 0">Monte o estilo lá, exporte o JSON e cole aqui: o aplicativo traduz as regras principais ' +
+      "(ocultar rótulos/POI/transporte e cores de vias, paisagem/fundo, água e parques) para as cores do cartão, sem chave de API.</p>" +
+      '<div class="row" style="margin-top:0.6rem">' +
+      '<a class="btn btn-accent-outline" href="https://share.google/2a8C4l09oNwO2nr0b" target="_blank" rel="noopener noreferrer">Abrir o Styling Wizard em nova aba ↗</a></div>' +
+      '<label class="field" style="margin-top:0.6rem">JSON de estilo do Styling Wizard' +
+      '<textarea id="wf-wizard-json" aria-label="Colar JSON de estilo exportado do Styling Wizard" rows="4" placeholder=\'[{"featureType":"water","elementType":"geometry","stylers":[{"color":"#aad3df"}]}]\'></textarea></label>' +
+      '<div class="row" style="margin-top:0.6rem"><button type="button" class="btn btn-primary" id="wf-wizard-apply">Aplicar JSON de estilo</button></div></div>' +
+      '<div class="row" style="margin-top:0.75rem">' +
+      '<button type="button" class="btn btn-primary" id="wf-apply-3">Aplicar e concluir</button>' +
+      '<button type="button" class="btn btn-outline" id="wf-back-2">Voltar à Etapa 2</button></div>';
+  } else {
+    html += '<p class="small" style="margin:0.6rem 0 0"><strong>Processo concluído.</strong> ' +
+      "Mapa limpo aprovado, elementos inseridos e cores aplicadas, com as vias em preto sólido. " +
+      "Você pode rever qualquer etapa sem perder o desenho, baixar a imagem do cartão ou a folha A4 abaixo.</p>" +
+      '<div class="row" style="margin-top:0.6rem">' +
+      '<button type="button" class="btn btn-outline" id="wf-review-1">Rever Etapa 1</button>' +
+      '<button type="button" class="btn btn-outline" id="wf-review-2">Rever Etapa 2</button>' +
+      '<button type="button" class="btn btn-outline" id="wf-review-3">Rever Etapa 3</button></div>';
+  }
+  html += "</section>";
+  box.innerHTML = html;
+
+  var wfFile = $("#wf-file");
+  var wfUpload = $("#wf-upload");
+  if (wfUpload && wfFile) {
+    wfUpload.addEventListener("click", function () { wfFile.click(); });
+    wfFile.addEventListener("change", function () {
+      var file = wfFile.files && wfFile.files[0];
+      wfFile.value = "";
+      if (file) uploadReference(file);
+    });
+  }
+  var cleanCurrent = $("#wf-clean-current");
+  if (cleanCurrent) cleanCurrent.addEventListener("click", function () {
+    if (!E.card.referenceOriginalDataUrl) E.card.referenceOriginalDataUrl = E.card.referenceDataUrl;
+    setWorkflowStage(1, { mode: "clean", intensity: 60 });
+    processReferenceCleaning();
+  });
+
+  function setMode(mode) {
+    var next = clone(E.data);
+    next.workflow = next.workflow || { stage: 1, intensity: 60 };
+    next.workflow.mode = mode;
+    E.card.referenceDataUrl = mode === "clean" && E.card.referenceCleanDataUrl
+      ? E.card.referenceCleanDataUrl
+      : (E.card.referenceOriginalDataUrl || E.card.referenceDataUrl);
+    setDataWithHistory(next, "wfMode");
+    saveLibrary(true);
+    renderWorkflow(); updateSvg();
+  }
+  var showOriginal = $("#wf-show-original");
+  if (showOriginal) showOriginal.addEventListener("click", function () { setMode("original"); });
+  var showClean = $("#wf-show-clean");
+  if (showClean) showClean.addEventListener("click", function () { setMode("clean"); });
+  var useOriginal = $("#wf-use-original");
+  if (useOriginal) useOriginal.addEventListener("click", function () { setMode("original"); });
+  var useClean = $("#wf-use-clean");
+  if (useClean) useClean.addEventListener("click", function () { setMode("clean"); });
+
+  var intensityInput = $("#wf-intensity");
+  if (intensityInput) intensityInput.addEventListener("input", function () {
+    $("#wf-intensity-value").textContent = intensityInput.value;
+    var next = clone(E.data);
+    next.workflow = next.workflow || { stage: 1, mode: "clean" };
+    next.workflow.intensity = Number(intensityInput.value);
+    next.workflow.mode = "clean";
+    setDataWithHistory(next, "wfIntensity");
+    clearTimeout(E.cleanTimer);
+    E.cleanTimer = setTimeout(processReferenceCleaning, 450);
+  });
+
+  var approve = $("#wf-approve-clean");
+  if (approve) approve.addEventListener("click", function () {
+    setWorkflowStage(2, { approvedClean: !(E.data.workflow && E.data.workflow.mode === "original") });
+    E.tool = "ref"; E.draft = [];
+    E.notice = "Etapa 1 aprovada. Etapa 2: insira os pontos de referência, nomes e formas.";
+    renderTools(); updateEditorChrome(); updateSvg();
+  });
+
+  $all("[data-wf-tool]", box).forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      E.tool = btn.getAttribute("data-wf-tool");
+      E.draft = []; E.shapesOpen = false;
+      renderTools(); updateEditorChrome(); updateSvg();
+    });
+  });
+  var wfShapes = $("#wf-shapes");
+  if (wfShapes) wfShapes.addEventListener("click", function () {
+    E.shapesOpen = true;
+    renderTools(); updateEditorChrome();
+  });
+  var finish2 = $("#wf-finish-2");
+  if (finish2) finish2.addEventListener("click", function () {
+    setWorkflowStage(3);
+    E.notice = "Etapa 2 concluída. Etapa 3: escolha a paleta de cores.";
+    updateEditorChrome();
+  });
+  var back1 = $("#wf-back-1");
+  if (back1) back1.addEventListener("click", function () { setWorkflowStage(1); });
+  var back2 = $("#wf-back-2");
+  if (back2) back2.addEventListener("click", function () { setWorkflowStage(2); });
+
+  $all("[data-wf-preset]", box).forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var preset = STYLE_PRESETS[Number(btn.getAttribute("data-wf-preset"))];
+      applyStyleToCard({
+        bg: preset.bg, area: preset.area, road: preset.road,
+        water: preset.water, park: preset.park, labelsOff: Boolean(preset.labelsOff)
+      });
+      E.notice = preset.labelsOff
+        ? "Estilo “" + preset.name + "” aplicado: pontos de referência ocultos (religue em “Cartão: localidade, número e cores” se quiser)."
+        : "Estilo “" + preset.name + "” aplicado ao cartão e ao mapa limpo.";
+      updateEditorChrome();
+    });
+  });
+  var wizardApply = $("#wf-wizard-apply");
+  if (wizardApply) wizardApply.addEventListener("click", function () {
+    var text = $("#wf-wizard-json").value.trim();
+    if (!text) {
+      E.notice = "Cole o JSON de estilo exportado do Styling Wizard e toque em aplicar.";
+      updateEditorChrome();
+      return;
+    }
+    try {
+      var parsed = parseWizardStyle(text);
+      var style = parsed.style;
+      if (!style.area) style.area = E.data.areaColor;
+      if (!style.bg) style.bg = E.data.bg;
+      if (!style.road) style.road = E.data.roadColor || "#111111";
+      applyStyleToCard(style);
+      E.notice = "JSON do Styling Wizard aplicado: " + parsed.notes.join("; ") +
+        (parsed.ignored ? ". " + parsed.ignored + " regra(s) sem equivalente no cartão foram ignoradas." : ".");
+    } catch (e) {
+      E.notice = "Esse JSON não foi reconhecido. Copie o JSON completo exportado do Styling Wizard (começando com [ ) e cole de novo.";
+    }
+    updateEditorChrome();
+  });
+  var wfBg = $("#wf-bg-color");
+  if (wfBg) wfBg.addEventListener("input", function () {
+    var next = clone(E.data); next.bg = wfBg.value; next.showRefs = true;
+    setDataWithHistory(next, "wfBg"); updateSvg();
+  });
+  var wfArea = $("#wf-area-color");
+  if (wfArea) wfArea.addEventListener("input", function () {
+    var next = clone(E.data); next.areaColor = wfArea.value; next.showRefs = true;
+    setDataWithHistory(next, "wfArea"); updateSvg();
+  });
+  var wfRoad = $("#wf-road-color");
+  if (wfRoad) wfRoad.addEventListener("input", function () {
+    var next = clone(E.data); next.roadColor = wfRoad.value;
+    setDataWithHistory(next, "wfRoad"); updateSvg();
+  });
+  var apply3 = $("#wf-apply-3");
+  if (apply3) apply3.addEventListener("click", function () {
+    var next = clone(E.data);
+    next.workflow = next.workflow || { stage: 3, intensity: 60, mode: "clean" };
+    if (!(next.workflow.style && next.workflow.style.labelsOff)) next.showRefs = true;
+    next.workflow.stage = 4;
+    commitData(next);
+    E.notice = "Etapa 3 aplicada: paleta e cor das vias definidas no cartão e no mapa limpo. Processo concluído.";
+    renderWorkflow(); renderSettingsPanel(); updateEditorChrome(); updateSvg();
+  });
+  [["#wf-review-1", 1], ["#wf-review-2", 2], ["#wf-review-3", 3]].forEach(function (pair) {
+    var btn = $(pair[0]);
+    if (btn) btn.addEventListener("click", function () { setWorkflowStage(pair[1]); });
+  });
+}
+
 function renderRefPanel() {
   if (!E) return;
   var hasRef = Boolean(E.card.referenceDataUrl);
   var html = '<details class="panel" style="margin-top:1rem"' + (hasRef ? "" : " open") + ">" +
     "<summary>Imagem de referência (print do mapa)</summary>" +
     '<div style="display:grid;gap:0.75rem;margin-top:0.75rem">' +
-    '<p class="small dim" style="margin:0">Suba o print com a área demarcada. Ele fica por baixo para você desenhar por cima e não sai na impressão nem na imagem baixada.</p>' +
+    '<p class="small dim" style="margin:0">Suba o print do Google Maps com a área demarcada. Ao adicionar, o aplicativo inicia a Etapa 1: limpa textos, ícones e pins automaticamente para você conferir e aprovar. A imagem fica por baixo para você desenhar por cima e não sai na impressão nem na imagem baixada.</p>' +
     '<input type="file" id="ref-file" accept="image/jpeg,image/png,image/webp" class="hidden" aria-label="Enviar imagem de referência" />' +
     '<div class="row"><button type="button" class="btn btn-primary" id="ref-upload">' +
     (hasRef ? "Trocar imagem" : "Enviar print do mapa") + "</button>" +
@@ -1524,11 +2118,14 @@ function renderRefPanel() {
   var remove = $("#ref-remove");
   if (remove) remove.addEventListener("click", function () {
     E.card.referenceDataUrl = null;
+    E.card.referenceOriginalDataUrl = null;
+    E.card.referenceCleanDataUrl = null;
     var next = clone(E.data);
     next.ref = null;
+    next.workflow = null;
     commitData(next);
     flushEditorSave();
-    renderRefPanel(); updateSvg();
+    renderWorkflow(); renderRefPanel(); updateSvg();
   });
   var visible = $("#ref-visible");
   if (visible) visible.addEventListener("change", function () {
@@ -1557,7 +2154,7 @@ function uploadReference(file) {
   var url = URL.createObjectURL(file);
   var img = new Image();
   img.onload = function () {
-    var maxSide = 1600;
+    var maxSide = 1200;
     var scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
     var canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round((img.naturalWidth || 3) * scale));
@@ -1576,20 +2173,25 @@ function uploadReference(file) {
       return;
     }
     E.card.referenceDataUrl = dataUrl;
+    E.card.referenceOriginalDataUrl = dataUrl;
+    E.card.referenceCleanDataUrl = null;
     var mapH = H - HEADER_H;
     var fit = Math.min(W / canvas.width, mapH / canvas.height);
     var w = Math.round(canvas.width * fit), h = Math.round(canvas.height * fit);
     var next = clone(E.data);
     next.ref = {
       x: Math.round((W - w) / 2), y: HEADER_H + Math.round((mapH - h) / 2),
-      w: w, h: h, opacity: 0.55, visible: true
+      w: w, h: h, opacity: 0.85, visible: true
     };
+    /* Ao adicionar o print, o aplicativo decide e inicia a Etapa 1. */
+    next.workflow = { stage: 1, intensity: 60, mode: "clean" };
     commitData(next);
     flushEditorSave();
     if (storageError) E.notice = storageError;
-    else E.notice = "Referência colocada por baixo. Arraste para alinhar e desenhe por cima.";
+    else E.notice = "Print adicionado. Etapa 1: limpando textos, ícones e pins — confira o antes e o depois e aprove para seguir.";
     E.tool = "reference";
-    renderTools(); renderRefPanel(); updateEditorChrome(); updateSvg();
+    renderWorkflow(); renderTools(); renderRefPanel(); updateEditorChrome(); updateSvg();
+    processReferenceCleaning();
   };
   img.onerror = function () {
     URL.revokeObjectURL(url);
