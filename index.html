@@ -623,7 +623,7 @@ function cardSvg(data, opts) {
   /* Áreas e formas, na ordem em que foram criadas (abaixo das vias). */
   data.elements.forEach(function (el) {
     if (el.kind === "area") {
-      out.push('<polygon points="' + pointsAttr(el.points) + '" fill="' + esc(data.areaColor) +
+      out.push('<polygon points="' + pointsAttr(el.points) + '" fill="' + esc(el.color || data.areaColor) +
         '" stroke="none" data-part="element" data-id="' + esc(el.id) + '"' +
         (interactive ? ' style="cursor:move"' : "") + "/>");
     } else if (el.kind === "shape") {
@@ -650,7 +650,7 @@ function cardSvg(data, opts) {
   /* Vias. */
   data.elements.forEach(function (el) {
     if (el.kind !== "road") return;
-    out.push('<polyline points="' + pointsAttr(el.points) + '" fill="none" stroke="' + esc(data.roadColor || "#111111") + '" stroke-width="' +
+    out.push('<polyline points="' + pointsAttr(el.points) + '" fill="none" stroke="' + esc(el.color || data.roadColor || "#111111") + '" stroke-width="' +
       el.width + '" stroke-linecap="round" stroke-linejoin="round"' +
       (el.dashed ? ' stroke-dasharray="16 12"' : "") + ' pointer-events="none"/>');
   });
@@ -809,6 +809,1015 @@ function canvasToPng(canvas) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Importar cartão pronto ou mapa e separar os elementos              */
+/*                                                                    */
+/* A imagem enviada é analisada AMPLIADA (grade do cartão,            */
+/* 1450 × 900) aqui mesmo no navegador, sem custo e sem enviar nada   */
+/* para fora. É uma APROXIMAÇÃO para conferir e ajustar:              */
+/*  - quarteirões/área laranja ou salmão viram áreas editáveis;       */
+/*  - vias, ruas e linhas de chamada pretas viram linhas (esqueleto   */
+/*    do traço, com a espessura estimada);                            */
+/*  - no mapa, a rodovia grossa (faixa cinza-azulada ou cinza) e o    */
+/*    rio azul viram linhas próprias, cada uma arrastável;            */
+/*  - pontinhos pretos viram pontos de referência ligados ao nome     */
+/*    mais próximo pela linha de chamada detectada;                   */
+/*  - os nomes viram rótulos editáveis NAS POSIÇÕES detectadas. Sem   */
+/*    leitura automática confiável do texto, eles entram como         */
+/*    "Editar nome N" para a pessoa corrigir — nenhum nome é          */
+/*    inventado como definitivo.                                      */
+/* O resultado é pré-visualizado sobre o fundo do modelo e só entra   */
+/* na biblioteca como cartão NOVO, sem tocar nos existentes. A        */
+/* imagem original pode ficar guardada como referência oculta         */
+/* opcional (não sai na impressão nem na imagem baixada).             */
+/* ------------------------------------------------------------------ */
+var importDraft = null;
+
+function impHex(r, g, b) {
+  function part(v) { return clamp(Math.round(v), 0, 255).toString(16).padStart(2, "0"); }
+  return "#" + part(r) + part(g) + part(b);
+}
+function impMedian(values) {
+  if (!values.length) return 0;
+  var sorted = values.slice().sort(function (a, b) { return a - b; });
+  return sorted[Math.floor(sorted.length / 2)];
+}
+/* Componentes conexos (8 vizinhos) de uma máscara binária. */
+function impComponents(mask, w, h) {
+  var labels = new Int32Array(w * h);
+  var comps = [];
+  var stack = new Int32Array(w * h);
+  for (var start = 0; start < w * h; start += 1) {
+    if (!mask[start] || labels[start]) continue;
+    var id = comps.length + 1;
+    var top = 0;
+    stack[top++] = start;
+    labels[start] = id;
+    var n = 0, x0 = w, x1 = 0, y0 = h, y1 = 0, sx = 0, sy = 0;
+    while (top > 0) {
+      var idx = stack[--top];
+      var x = idx % w, y = (idx / w) | 0;
+      n += 1; sx += x; sy += y;
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (var dy = -1; dy <= 1; dy += 1) {
+        for (var dx = -1; dx <= 1; dx += 1) {
+          if (!dx && !dy) continue;
+          var nx = x + dx, ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          var nidx = ny * w + nx;
+          if (mask[nidx] && !labels[nidx]) { labels[nidx] = id; stack[top++] = nidx; }
+        }
+      }
+    }
+    comps.push({ id: id, n: n, x0: x0, x1: x1, y0: y0, y1: y1, cx: sx / n, cy: sy / n });
+  }
+  return { labels: labels, comps: comps };
+}
+/* Simplificação de linha (Douglas-Peucker). */
+function impSimplify(points, eps) {
+  if (points.length <= 2) return points.slice();
+  var keep = new Uint8Array(points.length);
+  keep[0] = 1; keep[points.length - 1] = 1;
+  var stack = [[0, points.length - 1]];
+  while (stack.length) {
+    var range = stack.pop();
+    var a = range[0], b = range[1];
+    var maxDist = 0, maxIndex = -1;
+    for (var i = a + 1; i < b; i += 1) {
+      var d = distToSegment(points[i], points[a], points[b]);
+      if (d > maxDist) { maxDist = d; maxIndex = i; }
+    }
+    if (maxDist > eps && maxIndex > 0) {
+      keep[maxIndex] = 1;
+      stack.push([a, maxIndex]);
+      stack.push([maxIndex, b]);
+    }
+  }
+  var out = [];
+  points.forEach(function (p, i) { if (keep[i]) out.push(p); });
+  return out;
+}
+/* Contorno externo de um componente (Moore), já simplificado e com
+   teto de pontos para o contorno continuar fácil de arrastar. */
+function impContour(labels, comp, w, h) {
+  var dirs = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+  function inside(x, y) {
+    return x >= 0 && y >= 0 && x < w && y < h && labels[y * w + x] === comp.id;
+  }
+  var startX = comp.x0, startY = comp.y0;
+  for (var y = comp.y0; y <= comp.y1; y += 1) {
+    var found = false;
+    for (var x = comp.x0; x <= comp.x1; x += 1) {
+      if (inside(x, y)) { startX = x; startY = y; found = true; break; }
+    }
+    if (found) break;
+  }
+  var contour = [];
+  var cx = startX, cy = startY, backDir = 4; /* veio da esquerda */
+  var guard = comp.n * 4 + 100;
+  do {
+    contour.push({ x: cx, y: cy });
+    var nextDir = -1;
+    for (var step = 1; step <= 8; step += 1) {
+      var dir = (backDir + step) % 8;
+      if (inside(cx + dirs[dir][0], cy + dirs[dir][1])) { nextDir = dir; break; }
+    }
+    if (nextDir < 0) break;
+    backDir = (nextDir + 4) % 8;
+    cx += dirs[nextDir][0];
+    cy += dirs[nextDir][1];
+    guard -= 1;
+  } while ((cx !== startX || cy !== startY) && guard > 0);
+  if (contour.length < 3) {
+    return [
+      { x: comp.x0, y: comp.y0 }, { x: comp.x1, y: comp.y0 },
+      { x: comp.x1, y: comp.y1 }, { x: comp.x0, y: comp.y1 }
+    ];
+  }
+  /* Fecha a simplificação em duas cadeias entre pontos opostos. */
+  var farIndex = 0, farDist = -1;
+  contour.forEach(function (p, i) {
+    var d = Math.hypot(p.x - contour[0].x, p.y - contour[0].y);
+    if (d > farDist) { farDist = d; farIndex = i; }
+  });
+  var eps = 3;
+  var simplified = contour;
+  while (eps <= 24) {
+    var chainA = impSimplify(contour.slice(0, farIndex + 1), eps);
+    var chainB = impSimplify(contour.slice(farIndex).concat([contour[0]]), eps);
+    simplified = chainA.concat(chainB.slice(1, -1));
+    if (simplified.length <= 48) break;
+    eps *= 1.6;
+  }
+  return simplified.map(function (p) { return { x: Math.round(p.x), y: Math.round(p.y) }; });
+}
+/* Distância de cada pixel da máscara até fora dela (chanfro). */
+function impDistance(mask, w, h) {
+  var INF = 1e6;
+  var dist = new Float32Array(w * h);
+  var i, x, y;
+  for (i = 0; i < w * h; i += 1) dist[i] = mask[i] ? INF : 0;
+  for (y = 0; y < h; y += 1) {
+    for (x = 0; x < w; x += 1) {
+      i = y * w + x;
+      if (!mask[i]) continue;
+      var best = dist[i];
+      if (x > 0) best = Math.min(best, dist[i - 1] + 1);
+      if (y > 0) best = Math.min(best, dist[i - w] + 1);
+      if (x > 0 && y > 0) best = Math.min(best, dist[i - w - 1] + 1.4142);
+      if (x < w - 1 && y > 0) best = Math.min(best, dist[i - w + 1] + 1.4142);
+      dist[i] = best;
+    }
+  }
+  for (y = h - 1; y >= 0; y -= 1) {
+    for (x = w - 1; x >= 0; x -= 1) {
+      i = y * w + x;
+      if (!mask[i]) continue;
+      var best2 = dist[i];
+      if (x < w - 1) best2 = Math.min(best2, dist[i + 1] + 1);
+      if (y < h - 1) best2 = Math.min(best2, dist[i + w] + 1);
+      if (x < w - 1 && y < h - 1) best2 = Math.min(best2, dist[i + w + 1] + 1.4142);
+      if (x > 0 && y < h - 1) best2 = Math.min(best2, dist[i + w - 1] + 1.4142);
+      dist[i] = best2;
+    }
+  }
+  return dist;
+}
+/* Engorda a máscara em alguns pixels (liga falhas pequenas do traço
+   antes de afinar, sem mudar a espessura estimada). */
+function impDilate(mask, w, h, radius) {
+  var out = new Uint8Array(mask);
+  var r2 = radius * radius + radius;
+  for (var y = 0; y < h; y += 1) {
+    for (var x = 0; x < w; x += 1) {
+      if (!mask[y * w + x]) continue;
+      for (var dy = -radius; dy <= radius; dy += 1) {
+        var ny = y + dy;
+        if (ny < 0 || ny >= h) continue;
+        for (var dx = -radius; dx <= radius; dx += 1) {
+          if (dx * dx + dy * dy > r2) continue;
+          var nx = x + dx;
+          if (nx < 0 || nx >= w) continue;
+          out[ny * w + nx] = 1;
+        }
+      }
+    }
+  }
+  return out;
+}
+/* Fecha cortes finos da máscara (ruas pretas cortando a área laranja
+   em pedaços) sem juntar áreas separadas por vão largo, rio ou
+   rodovia. */
+function impClose(mask, w, h, radius) {
+  var dilated = impDilate(mask, w, h, radius);
+  var distInside = impDistance(dilated, w, h);
+  var out = new Uint8Array(w * h);
+  for (var i = 0; i < w * h; i += 1) out[i] = dilated[i] && distInside[i] > radius ? 1 : 0;
+  return out;
+}
+/* Afina a máscara até o esqueleto de 1px (Zhang-Suen). */
+function impThin(mask, w, h) {
+  var img = new Uint8Array(mask);
+  var bx0 = w, bx1 = 0, by0 = h, by1 = 0;
+  for (var bi = 0; bi < w * h; bi += 1) {
+    if (!mask[bi]) continue;
+    var bx = bi % w, by = (bi / w) | 0;
+    if (bx < bx0) bx0 = bx; if (bx > bx1) bx1 = bx;
+    if (by < by0) by0 = by; if (by > by1) by1 = by;
+  }
+  bx0 = Math.max(1, bx0 - 1); by0 = Math.max(1, by0 - 1);
+  bx1 = Math.min(w - 2, bx1 + 1); by1 = Math.min(h - 2, by1 + 1);
+  var changed = true;
+  var guard = 0;
+  while (changed && guard < 60) {
+    changed = false;
+    guard += 1;
+    for (var pass = 0; pass < 2; pass += 1) {
+      var toClear = [];
+      for (var y = by0; y <= by1; y += 1) {
+        for (var x = bx0; x <= bx1; x += 1) {
+          var i = y * w + x;
+          if (!img[i]) continue;
+          var p2 = img[i - w], p3 = img[i - w + 1], p4 = img[i + 1], p5 = img[i + w + 1];
+          var p6 = img[i + w], p7 = img[i + w - 1], p8 = img[i - 1], p9 = img[i - w - 1];
+          var neighbors = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9;
+          if (neighbors < 2 || neighbors > 6) continue;
+          var seq = [p2, p3, p4, p5, p6, p7, p8, p9, p2];
+          var transitions = 0;
+          for (var s = 0; s < 8; s += 1) if (!seq[s] && seq[s + 1]) transitions += 1;
+          if (transitions !== 1) continue;
+          if (pass === 0) {
+            if (p2 * p4 * p6 || p4 * p6 * p8) continue;
+          } else {
+            if (p2 * p4 * p8 || p2 * p6 * p8) continue;
+          }
+          toClear.push(i);
+        }
+      }
+      if (toClear.length) {
+        changed = true;
+        toClear.forEach(function (i) { img[i] = 0; });
+      }
+    }
+  }
+  return img;
+}
+/* Percorre o esqueleto e devolve os trechos entre pontas e
+   cruzamentos, com comprimento e espessura estimada do traço. */
+function impSkeletonPaths(skel, w, h, dist) {
+  var total = w * h;
+  function neighborsOf(idx) {
+    var x = idx % w, y = (idx / w) | 0;
+    var out = [];
+    for (var dy = -1; dy <= 1; dy += 1) {
+      for (var dx = -1; dx <= 1; dx += 1) {
+        if (!dx && !dy) continue;
+        var nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        if (!skel[ny * w + nx]) continue;
+        /* Diagonal encostada num vizinho ortogonal é atalho do mesmo
+           trecho, não cruzamento: sem isso o esqueleto em escadinha
+           se parte em pedacinhos de poucos pixels. */
+        if (dx && dy && (skel[y * w + nx] || skel[ny * w + x])) continue;
+        out.push(ny * w + nx);
+      }
+    }
+    return out;
+  }
+  var degree = new Uint8Array(total);
+  var i;
+  for (i = 0; i < total; i += 1) if (skel[i]) degree[i] = neighborsOf(i).length;
+  var visitedEdges = {};
+  function edgeKey(a, b) { return a < b ? a * total + b : b * total + a; }
+  function walk(from, first) {
+    var points = [from, first];
+    visitedEdges[edgeKey(from, first)] = true;
+    var prev = from, cur = first;
+    var guard = total + 10;
+    while (degree[cur] === 2 && guard > 0) {
+      guard -= 1;
+      var nexts = neighborsOf(cur).filter(function (n) { return n !== prev; });
+      if (!nexts.length) break;
+      var next = nexts[0];
+      if (visitedEdges[edgeKey(cur, next)]) break;
+      visitedEdges[edgeKey(cur, next)] = true;
+      points.push(next);
+      prev = cur; cur = next;
+    }
+    return points;
+  }
+  var rawPaths = [];
+  for (i = 0; i < total; i += 1) {
+    if (!skel[i] || degree[i] === 2) continue;
+    neighborsOf(i).forEach(function (n) {
+      if (!visitedEdges[edgeKey(i, n)]) rawPaths.push(walk(i, n));
+    });
+    if (degree[i] === 0) rawPaths.push([i]);
+  }
+  /* Laços fechados sem ponta nem cruzamento. */
+  for (i = 0; i < total; i += 1) {
+    if (!skel[i]) continue;
+    var pending = neighborsOf(i).filter(function (n) { return !visitedEdges[edgeKey(i, n)]; });
+    if (pending.length) rawPaths.push(walk(i, pending[0]));
+  }
+  return rawPaths.map(function (indices) {
+    var points = indices.map(function (idx) { return { x: idx % w, y: (idx / w) | 0 }; });
+    var length = 0;
+    for (var k = 1; k < points.length; k += 1) {
+      length += Math.hypot(points[k].x - points[k - 1].x, points[k].y - points[k - 1].y);
+    }
+    var widths = [];
+    indices.forEach(function (idx, k) {
+      if (k % 6 === 0 && dist) widths.push(dist[idx] * 2);
+    });
+    return { points: points, length: length, widthEst: widths.length ? impMedian(widths) : 3 };
+  });
+}
+/* Junta trechos que se continuam num cruzamento ou numa falha curta
+   (rio/rodovia cortados por outra via), para cada rua, rodovia e rio
+   entrar como linha inteira arrastável, e não em pedacinhos. */
+function impMergePaths(paths, gap) {
+  function direction(path, atStart) {
+    var pts = path.points;
+    var origin = atStart ? pts[0] : pts[pts.length - 1];
+    var acc = 0, target = atStart ? pts[pts.length - 1] : pts[0];
+    for (var i = 1; i < pts.length; i += 1) {
+      var a = atStart ? pts[i - 1] : pts[pts.length - i];
+      var b = atStart ? pts[i] : pts[pts.length - 1 - i];
+      acc += Math.hypot(b.x - a.x, b.y - a.y);
+      if (acc >= 20) { target = b; break; }
+    }
+    var dx = target.x - origin.x, dy = target.y - origin.y;
+    var len = Math.hypot(dx, dy) || 1;
+    return { x: dx / len, y: dy / len };
+  }
+  var list = paths.slice();
+  var guard = 0;
+  while (guard < 400) {
+    guard += 1;
+    var meta = list.map(function (path) {
+      return [true, false].map(function (atStart) {
+        return {
+          point: atStart ? path.points[0] : path.points[path.points.length - 1],
+          dir: direction(path, atStart), atStart: atStart
+        };
+      });
+    });
+    var best = null;
+    for (var i = 0; i < list.length; i += 1) {
+      for (var j = 0; j < list.length; j += 1) {
+        if (i === j) continue;
+        for (var a = 0; a < 2; a += 1) {
+          for (var b = 0; b < 2; b += 1) {
+            var ma = meta[i][a], mb = meta[j][b];
+            var dist = Math.hypot(ma.point.x - mb.point.x, ma.point.y - mb.point.y);
+            if (dist > gap) continue;
+            var straight = -(ma.dir.x * mb.dir.x + ma.dir.y * mb.dir.y);
+            if (straight < 0.45) continue;
+            var score = straight * 100 - dist;
+            if (!best || score > best.score) {
+              best = { i: i, j: j, iStart: ma.atStart, jStart: mb.atStart, score: score };
+            }
+          }
+        }
+      }
+    }
+    if (!best) break;
+    var first = list[best.i], second = list[best.j];
+    var firstPts = best.iStart ? first.points.slice().reverse() : first.points.slice();
+    var secondPts = best.jStart ? second.points.slice() : second.points.slice().reverse();
+    var merged = {
+      points: firstPts.concat(secondPts.slice(1)),
+      length: first.length + second.length,
+      widthEst: (first.widthEst * first.length + second.widthEst * second.length) /
+        Math.max(1, first.length + second.length)
+    };
+    list = list.filter(function (_, idx) { return idx !== best.i && idx !== best.j; });
+    list.push(merged);
+  }
+  return list;
+}
+function impPathElement(path, role, color, minWidth, maxWidth) {
+  var simplified = impSimplify(path.points, 2.4);
+  if (simplified.length < 2) simplified = [path.points[0], path.points[path.points.length - 1]];
+  var el = {
+    id: uid(), kind: "road", role: role,
+    width: Math.round(clamp(path.widthEst || 3, minWidth, maxWidth)),
+    points: simplified.map(function (p) {
+      return { x: Math.round(clamp(p.x, 0, W)), y: Math.round(clamp(p.y, HEADER_H + 2, H)) };
+    })
+  };
+  if (color) el.color = color;
+  return el;
+}
+/* Analisa a grade 1450 × 900 já montada e separa os elementos. */
+function impAnalyze(canvas, mode) {
+  var w = W, h = H;
+  var ctx = canvas.getContext("2d", { willReadFrequently: true });
+  var pixels = ctx.getImageData(0, 0, w, h).data;
+  var total = w * h;
+  var orange = new Uint8Array(total);
+  var dark = new Uint8Array(total);
+  var river = new Uint8Array(total);
+  var highwayBlue = new Uint8Array(total);
+  var pale = new Uint8Array(total);
+  var bgSamples = [];
+  var highwaySamples = [];
+  var riverSamples = [];
+  for (var i = 0; i < total; i += 1) {
+    var x = i % w, y = (i / w) | 0;
+    var r = pixels[i * 4], g = pixels[i * 4 + 1], b = pixels[i * 4 + 2];
+    var lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    var inBody = y > HEADER_H + 2;
+    if (g > r + 12 && g >= b - 8 && lum > 165 && bgSamples.length < 4000 && i % 37 === 0) {
+      bgSamples.push([r, g, b]);
+    }
+    if (!inBody) continue;
+    if (r > 175 && g > 75 && g < 220 && b < 180 && r - b > 65 && r - g > 22) orange[i] = 1;
+    else if (lum < 112) dark[i] = 1;
+    if (mode === "map" && !orange[i]) {
+      if (g - r > 34 && b - r > 40 && b - g > -6 && lum > 105) {
+        river[i] = 1;
+        if (riverSamples.length < 2000 && i % 13 === 0) riverSamples.push([r, g, b]);
+      } else if (b - r > 18 && g - r <= 36 && lum < 188 && r < 185) {
+        highwayBlue[i] = 1;
+        if (highwaySamples.length < 2000 && i % 13 === 0) highwaySamples.push([r, g, b]);
+      } else if ((r + b) / 2 - g > -22 && g - r < 34 && b - r < 36 &&
+                 lum > 145 && lum < 246 && r < 245 && lum >= 112) {
+        /* Rua clara/cinza: perde o verde do fundo (fundo tem
+           (r+b)/2 bem abaixo do g; a rua cinza-azulada, não). */
+        pale[i] = 1;
+      }
+    }
+  }
+  function sampleColor(samples, fallback) {
+    if (samples.length < 12) return fallback;
+    return impHex(
+      impMedian(samples.map(function (s) { return s[0]; })),
+      impMedian(samples.map(function (s) { return s[1]; })),
+      impMedian(samples.map(function (s) { return s[2]; }))
+    );
+  }
+  var bg = sampleColor(bgSamples, "#cfe8c9");
+  /* Fundo verde-claro do modelo quando a imagem já segue o padrão. */
+  var bgRgb = bgSamples.length
+    ? [impMedian(bgSamples.map(function (s) { return s[0]; })),
+       impMedian(bgSamples.map(function (s) { return s[1]; })),
+       impMedian(bgSamples.map(function (s) { return s[2]; }))]
+    : [207, 232, 201];
+  if (Math.abs(bgRgb[0] - 207) < 42 && Math.abs(bgRgb[1] - 232) < 34 && Math.abs(bgRgb[2] - 201) < 48) {
+    bg = "#cfe8c9";
+  }
+  var elements = [];
+  var counts = { areas: 0, streets: 0, highways: 0, rivers: 0, refs: 0, labels: 0 };
+
+  /* Áreas laranja/salmão. */
+  var orangeInfo = impComponents(impClose(orange, w, h, 5), w, h);
+  orangeInfo.comps.forEach(function (comp) {
+    var cw = comp.x1 - comp.x0 + 1, ch = comp.y1 - comp.y0 + 1;
+    if (comp.n < 850 || cw < 22 || ch < 22) return;
+    if (comp.n > total * 0.62) return;
+    var points = impContour(orangeInfo.labels, comp, w, h);
+    if (points.length < 3) return;
+    elements.push({ id: uid(), kind: "area", role: "area", points: points });
+    counts.areas += 1;
+  });
+
+  /* Cartão pronto: letras viram nomes; pontinhos viram referências. */
+  var clusters = [];
+  var dots = [];
+  if (mode === "card") {
+    var darkInfo = impComponents(dark, w, h);
+    var glyphs = [];
+    darkInfo.comps.forEach(function (comp) {
+      var cw = comp.x1 - comp.x0 + 1, ch = comp.y1 - comp.y0 + 1;
+      var fill = comp.n / (cw * ch);
+      var isDotShape = cw >= 11 && ch >= 11 && fill > 0.66 &&
+        cw / ch > 0.65 && cw / ch < 1.55;
+      if (ch >= 7 && ch <= 31 && cw >= 2 && cw <= 40 && comp.n >= 12 && comp.n <= 460 && !isDotShape) {
+        glyphs.push(comp);
+      }
+    });
+    glyphs.forEach(function (comp) {
+      for (var gy = comp.y0; gy <= comp.y1; gy += 1) {
+        for (var gx = comp.x0; gx <= comp.x1; gx += 1) {
+          if (darkInfo.labels[gy * w + gx] === comp.id) dark[gy * w + gx] = 0;
+        }
+      }
+    });
+    /* Agrupa as letras em nomes (mesma linha, linhas empilhadas ou
+       nome inclinado acompanhando a via). */
+    var parent = glyphs.map(function (_, idx) { return idx; });
+    function findRoot(a) { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; }
+    for (var a = 0; a < glyphs.length; a += 1) {
+      for (var bIdx = a + 1; bIdx < glyphs.length; bIdx += 1) {
+        var ga = glyphs[a], gb = glyphs[bIdx];
+        var gapX = Math.max(0, Math.max(ga.x0, gb.x0) - Math.min(ga.x1, gb.x1));
+        var gapY = Math.max(0, Math.max(ga.y0, gb.y0) - Math.min(ga.y1, gb.y1));
+        var overlapX = Math.min(ga.x1, gb.x1) - Math.max(ga.x0, gb.x0);
+        var centerDist = Math.hypot(ga.cx - gb.cx, ga.cy - gb.cy);
+        if ((gapX <= 38 && gapY <= 6) || (gapY <= 18 && overlapX >= -12) ||
+            (centerDist <= 44 && gapX <= 22 && gapY <= 22)) {
+          var ra = findRoot(a), rb = findRoot(bIdx);
+          if (ra !== rb) parent[rb] = ra;
+        }
+      }
+    }
+    var groups = {};
+    glyphs.forEach(function (comp, idx) {
+      var root = findRoot(idx);
+      if (!groups[root]) groups[root] = [];
+      groups[root].push(comp);
+    });
+    Object.keys(groups).forEach(function (key) {
+      var group = groups[key];
+      if (group.length < 2) return;
+      var x0 = Math.min.apply(null, group.map(function (c) { return c.x0; }));
+      var x1 = Math.max.apply(null, group.map(function (c) { return c.x1; }));
+      var y0 = Math.min.apply(null, group.map(function (c) { return c.y0; }));
+      var y1 = Math.max.apply(null, group.map(function (c) { return c.y1; }));
+      var cx = group.reduce(function (sum, c) { return sum + c.cx; }, 0) / group.length;
+      var cy = group.reduce(function (sum, c) { return sum + c.cy; }, 0) / group.length;
+      var sxx = 0, syy = 0, sxy = 0;
+      group.forEach(function (c) {
+        sxx += (c.cx - cx) * (c.cx - cx);
+        syy += (c.cy - cy) * (c.cy - cy);
+        sxy += (c.cx - cx) * (c.cy - cy);
+      });
+      var angle = Math.atan2(2 * sxy, sxx - syy) * 90 / Math.PI;
+      if (y1 - y0 > (x1 - x0) * 1.6) angle = -90;
+      else if (Math.abs(angle) < 12) angle = 0;
+      else angle = clamp(angle, -65, 65);
+      var lineCenters = [];
+      group.slice().sort(function (p, q) { return p.cy - q.cy; }).forEach(function (c) {
+        var placed = false;
+        lineCenters.forEach(function (lineY, li) {
+          if (!placed && Math.abs(c.cy - lineY) <= 12) {
+            lineCenters[li] = (lineY + c.cy) / 2; placed = true;
+          }
+        });
+        if (!placed) lineCenters.push(c.cy);
+      });
+      clusters.push({
+        x0: x0, x1: x1, y0: y0, y1: y1, cx: cx, cy: cy,
+        angle: Math.round(angle),
+        lines: angle === 0 ? Math.max(1, lineCenters.length) : 1,
+        size: Math.round(clamp(impMedian(group.map(function (c) { return c.y1 - c.y0 + 1; })) * 1.7, 20, 34)),
+        used: false
+      });
+    });
+    clusters.sort(function (p, q) { return p.y0 - q.y0 || p.x0 - q.x0; });
+    /* Pontinhos: lugares onde o traço preto é grosso e redondo. */
+    var darkDist = impDistance(dark, w, h);
+    var thick = new Uint8Array(total);
+    for (i = 0; i < total; i += 1) if (darkDist[i] >= 4.8) thick[i] = 1;
+    impComponents(thick, w, h).comps.forEach(function (comp) {
+      var cw = comp.x1 - comp.x0 + 1, ch = comp.y1 - comp.y0 + 1;
+      if (comp.n < 6 || cw > 42 || ch > 42) return;
+      var duplicate = dots.some(function (dot) {
+        return Math.hypot(dot.x - comp.cx, dot.y - comp.cy) < 26;
+      });
+      if (!duplicate) dots.push({ x: Math.round(comp.cx), y: Math.round(comp.cy), used: false });
+    });
+  }
+
+  /* No mapa, a borda preta da rodovia entra junto com a faixa dela:
+     apaga o traço preto colado na faixa para não sobrar linha solta
+     quando a rodovia for arrastada. */
+  if (mode === "map") {
+    var paleDist = impDistance(pale, w, h);
+    var band = new Uint8Array(total);
+    for (i = 0; i < total; i += 1) {
+      if (highwayBlue[i] || paleDist[i] >= 4.2) band[i] = 1;
+    }
+    var nearBand = impDilate(band, w, h, 5);
+    for (i = 0; i < total; i += 1) {
+      if (dark[i] && nearBand[i]) dark[i] = 0;
+    }
+  }
+
+  /* Linhas pretas: ruas, vias e linhas de chamada. */
+  var darkDist2 = impDistance(dark, w, h);
+  var darkPaths = impMergePaths(
+    impSkeletonPaths(impThin(impDilate(dark, w, h, 1), w, h), w, h, darkDist2)
+      .filter(function (path) { return path.length >= 16; }), 8)
+    .filter(function (path) { return path.length >= 26; });
+  var darkLength = darkPaths.reduce(function (sum, path) { return sum + path.length; }, 0);
+
+  /* Liga pontinho + linha de chamada + nome num ponto de referência. */
+  var leaderPaths = {};
+  var nameSeq = 0;
+  function nextName() { nameSeq += 1; return "Editar nome " + nameSeq; }
+  if (mode === "card" && dots.length && clusters.length) {
+    var candidates = [];
+    darkPaths.forEach(function (path, pathIndex) {
+      if (path.length < 64 || path.widthEst > 6) return;
+      var ends = [path.points[0], path.points[path.points.length - 1]];
+      ends.forEach(function (dotEnd, endIndex) {
+        var labelEnd = ends[1 - endIndex];
+        dots.forEach(function (dot, dotIndex) {
+          var dotDist = Math.hypot(dotEnd.x - dot.x, dotEnd.y - dot.y);
+          if (dotDist > 44) return;
+          clusters.forEach(function (cluster, clusterIndex) {
+            if (cluster.angle !== 0) return;
+            var dx = Math.max(cluster.x0 - labelEnd.x, 0, labelEnd.x - cluster.x1);
+            var dy = Math.max(cluster.y0 - labelEnd.y, 0, labelEnd.y - cluster.y1);
+            var labelDist = Math.hypot(dx, dy);
+            if (labelDist <= 70) {
+              candidates.push({
+                score: dotDist + labelDist - Math.min(path.length, 320) * 0.16,
+                pathIndex: pathIndex,
+                dotIndex: dotIndex, clusterIndex: clusterIndex, endIndex: endIndex
+              });
+            }
+          });
+        });
+      });
+    });
+    candidates.sort(function (p, q) { return p.score - q.score; });
+    candidates.forEach(function (cand) {
+      var dot = dots[cand.dotIndex];
+      var cluster = clusters[cand.clusterIndex];
+      if (dot.used || cluster.used || leaderPaths[cand.pathIndex]) return;
+      dot.used = true; cluster.used = true; leaderPaths[cand.pathIndex] = true;
+      var path = darkPaths[cand.pathIndex];
+      var pts = cand.endIndex === 0 ? path.points.slice().reverse() : path.points.slice();
+      /* Cotovelo: ponto do traço mais afastado da reta nome→ponto. */
+      var corner = null, cornerDist = 0;
+      pts.forEach(function (p) {
+        var d = distToSegment(p, pts[0], pts[pts.length - 1]);
+        if (d > cornerDist) { cornerDist = d; corner = p; }
+      });
+      var align = dot.x >= cluster.cx ? "end" : "start";
+      var el = {
+        id: uid(), kind: "ref", role: "ref",
+        x: dot.x, y: dot.y,
+        lx: Math.round(align === "end" ? cluster.x1 + 8 : cluster.x0 - 8),
+        ly: Math.round(cluster.y0 + cluster.size * 0.92),
+        name: nextName() + (cluster.lines > 1 ? "\n(edite)" : ""),
+        align: align, size: cluster.size
+      };
+      if (corner && cornerDist > 24) {
+        el.bendX = Math.round(corner.x);
+        el.bendY = Math.round(corner.y);
+        el.ly = Math.round(corner.y + (cluster.lines > 1 ? 14 : 9));
+      }
+      elements.push(el);
+      counts.refs += 1;
+    });
+  }
+  darkPaths.forEach(function (path, pathIndex) {
+    if (leaderPaths[pathIndex]) return;
+    var isHighway = mode === "map" && path.widthEst >= 9;
+    elements.push(impPathElement(
+      path, isHighway ? "highway" : "street",
+      isHighway ? "#6b7686" : null, 2, isHighway ? 18 : 10
+    ));
+    if (isHighway) counts.highways += 1; else counts.streets += 1;
+  });
+
+  /* Mapa: rodovia grossa, rio azul e ruas claras. */
+  if (mode === "map") {
+    var highwayColor = sampleColor(highwaySamples, "#7d8aa0");
+    var riverColor = sampleColor(riverSamples, "#5b9bd5");
+    var blueDist = impDistance(highwayBlue, w, h);
+    impMergePaths(
+      impSkeletonPaths(impThin(impDilate(highwayBlue, w, h, 1), w, h), w, h, blueDist)
+        .filter(function (path) { return path.length >= 18; }), 30)
+      .filter(function (path) { return path.length >= 40; })
+      .forEach(function (path) {
+        if (path.widthEst >= 6) {
+          elements.push(impPathElement(path, "highway", highwayColor, 8, 22));
+          counts.highways += 1;
+        } else {
+          elements.push(impPathElement(path, "river", riverColor, 3, 7));
+          counts.rivers += 1;
+        }
+      });
+    var riverDist = impDistance(river, w, h);
+    impMergePaths(
+      impSkeletonPaths(impThin(impDilate(river, w, h, 2), w, h), w, h, riverDist)
+        .filter(function (path) { return path.length >= 18; }), 34)
+      .filter(function (path) { return path.length >= 40; })
+      .forEach(function (path) {
+        if (path.widthEst >= 9) {
+          elements.push(impPathElement(path, "highway", highwayColor, 8, 22));
+          counts.highways += 1;
+        } else {
+          elements.push(impPathElement(path, "river", riverColor, 3, 7));
+          counts.rivers += 1;
+        }
+      });
+    impMergePaths(
+      impSkeletonPaths(impThin(impDilate(pale, w, h, 2), w, h), w, h, paleDist)
+        .filter(function (path) { return path.length >= 16; }), 16)
+      .filter(function (path) { return path.length >= 28; })
+      .forEach(function (path) {
+        if (path.widthEst >= 5) {
+          elements.push(impPathElement(path, "highway", "#9aa3ad", 8, 20));
+          counts.highways += 1;
+        } else if (darkLength < 800) {
+          /* Rua clara do mapa limpo entra em cinza escuro para
+             continuar visível e arrastável sobre o fundo do modelo.
+             No mapa estilizado as ruas já são pretas; a faixa clara
+             fina ali é só borda do desenho e duplicaria as ruas. */
+          var el = impPathElement(path, "street", "#4a5568", 3, 5);
+          el.width = 3;
+          elements.push(el);
+          counts.streets += 1;
+        }
+      });
+  }
+
+  /* Nomes que sobraram e pontinhos sem linha de chamada. */
+  clusters.forEach(function (cluster) {
+    if (cluster.used) return;
+    elements.push({
+      id: uid(), kind: "label", role: "label",
+      x: Math.round(cluster.cx), y: Math.round(cluster.cy + cluster.size * 0.35),
+      text: nextName(), rotation: cluster.angle, size: cluster.size, bold: true
+    });
+    counts.labels += 1;
+  });
+  dots.forEach(function (dot) {
+    if (dot.used) return;
+    elements.push({
+      id: uid(), kind: "ref", role: "ref",
+      x: dot.x, y: dot.y, lx: clamp(dot.x + 26, 30, W - 30), ly: dot.y + 9,
+      name: nextName(), align: "start", size: 25
+    });
+    counts.refs += 1;
+  });
+
+  return { bg: bg, elements: elements, counts: counts };
+}
+/* Recorta a moldura branca da imagem (quando houver). */
+function impFindBounds(img) {
+  var scale = Math.min(1, 900 / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+  var cw = Math.max(2, Math.round((img.naturalWidth || 2) * scale));
+  var ch = Math.max(2, Math.round((img.naturalHeight || 2) * scale));
+  var canvas = document.createElement("canvas");
+  canvas.width = cw; canvas.height = ch;
+  var ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, cw, ch);
+  ctx.drawImage(img, 0, 0, cw, ch);
+  var data = ctx.getImageData(0, 0, cw, ch).data;
+  var rowCount = new Int32Array(ch);
+  var colCount = new Int32Array(cw);
+  for (var y = 0; y < ch; y += 1) {
+    for (var x = 0; x < cw; x += 1) {
+      var i = (y * cw + x) * 4;
+      var r = data[i], g = data[i + 1], b = data[i + 2];
+      var nonWhite = Math.max(r, g, b) < 242 || (Math.max(r, g, b) - Math.min(r, g, b)) > 18;
+      if (nonWhite) { rowCount[y] += 1; colCount[x] += 1; }
+    }
+  }
+  function extent(counts, threshold, size) {
+    var first = 0, last = size - 1;
+    while (first < size && counts[first] <= threshold) first += 1;
+    while (last > first && counts[last] <= threshold) last -= 1;
+    return [first, last];
+  }
+  var rows = extent(rowCount, cw * 0.3, ch);
+  var cols = extent(colCount, ch * 0.3, cw);
+  var bounds = {
+    x: cols[0] / scale, y: rows[0] / scale,
+    w: (cols[1] - cols[0] + 1) / scale, h: (rows[1] - rows[0] + 1) / scale
+  };
+  if (bounds.w < (img.naturalWidth || 1) * 0.45 || bounds.h < (img.naturalHeight || 1) * 0.45) {
+    bounds = { x: 0, y: 0, w: img.naturalWidth || 1, h: img.naturalHeight || 1 };
+  }
+  return bounds;
+}
+function impStartImport(file, mode) {
+  var status = $("#imp-status");
+  if (status) status.innerHTML = '<p role="status" class="notice">Analisando a imagem ampliada e separando os elementos…</p>';
+  var url = URL.createObjectURL(file);
+  var img = new Image();
+  img.onload = function () {
+    /* Deixa a mensagem aparecer antes da análise (que é local). */
+    setTimeout(function () {
+      try {
+        var bounds = impFindBounds(img);
+        var canvas = document.createElement("canvas");
+        canvas.width = W; canvas.height = H;
+        var ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#cfe8c9";
+        ctx.fillRect(0, 0, W, H);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        var fitRect;
+        if (mode === "card") {
+          /* Cartão pronto: a imagem inteira vira o cartão 14,5 × 9. */
+          ctx.drawImage(img, bounds.x, bounds.y, bounds.w, bounds.h, 0, 0, W, H);
+          fitRect = { x: 0, y: 0, w: W, h: H };
+        } else {
+          /* Mapa: encaixa sem deformar na área abaixo do cabeçalho. */
+          var bodyH = H - HEADER_H - 24;
+          var fit = Math.min((W - 40) / bounds.w, bodyH / bounds.h);
+          var fw = Math.round(bounds.w * fit), fh = Math.round(bounds.h * fit);
+          fitRect = {
+            x: Math.round((W - fw) / 2),
+            y: HEADER_H + 12 + Math.round((bodyH - fh) / 2),
+            w: fw, h: fh
+          };
+          ctx.drawImage(img, bounds.x, bounds.y, bounds.w, bounds.h,
+            fitRect.x, fitRect.y, fitRect.w, fitRect.h);
+        }
+        var result = impAnalyze(canvas, mode);
+        if (!result.elements.length) {
+          if (status) {
+            status.innerHTML = '<p role="alert" class="notice notice-warn">Não consegui separar elementos dessa imagem. ' +
+              "Confira se é um cartão pronto ou um mapa nítido (fundo verde-claro, área laranja, ruas pretas) e tente outra imagem.</p>";
+          }
+          URL.revokeObjectURL(url);
+          return;
+        }
+        var data = defaultData("", "");
+        data.bg = result.bg;
+        data.areaColor = "#f7b267";
+        data.elements = result.elements;
+        data.workflow = { stage: 4, intensity: 65, mode: "clean", noStyle: true, imported: true };
+        importDraft = {
+          mode: mode,
+          data: data,
+          counts: result.counts,
+          fitRect: fitRect,
+          originalUrl: canvas.toDataURL("image/jpeg", 0.85),
+          keepOriginal: true
+        };
+        URL.revokeObjectURL(url);
+        renderImportPreview();
+      } catch (e) {
+        URL.revokeObjectURL(url);
+        if (status) {
+          status.innerHTML = '<p role="alert" class="notice notice-warn">Não foi possível analisar essa imagem. Use JPG, PNG ou WebP nítido e tente de novo.</p>';
+        }
+      }
+    }, 60);
+  };
+  img.onerror = function () {
+    URL.revokeObjectURL(url);
+    if (status) {
+      status.innerHTML = '<p role="alert" class="notice notice-warn">Não foi possível abrir essa imagem. Use JPG, PNG ou WebP.</p>';
+    }
+  };
+  img.src = url;
+}
+function impCountsText(counts) {
+  var parts = [];
+  if (counts.areas) parts.push(counts.areas + (counts.areas === 1 ? " área/quarteirão" : " áreas/quarteirões"));
+  if (counts.streets) parts.push(counts.streets + (counts.streets === 1 ? " rua/via ou linha" : " ruas/vias e linhas"));
+  if (counts.highways) parts.push(counts.highways + (counts.highways === 1 ? " rodovia grossa" : " trechos de rodovia grossa"));
+  if (counts.rivers) parts.push(counts.rivers + (counts.rivers === 1 ? " rio azul" : " trechos de rio azul"));
+  if (counts.refs) parts.push(counts.refs + (counts.refs === 1 ? " ponto de referência" : " pontos de referência"));
+  if (counts.labels) parts.push(counts.labels + (counts.labels === 1 ? " nome" : " nomes"));
+  return parts.join(" · ");
+}
+function renderImportPreview() {
+  if (!importDraft) { renderLibrary(); return; }
+  var draft = importDraft;
+  var named = draft.data.elements.filter(function (el) {
+    return el.kind === "ref" || el.kind === "label";
+  });
+  $("#app").innerHTML =
+    '<main class="wrap">' +
+    '<div class="row" style="padding-top:1rem">' +
+    '<button type="button" class="btn btn-outline" id="imp-back">← Cartões</button>' +
+    '<h1 class="serif" style="flex:1;font-size:1.25rem;margin:0">' +
+    (draft.mode === "card" ? "Cartão pronto importado — conferir elementos" : "Mapa importado — conferir elementos") +
+    "</h1></div>" +
+    '<p role="status" class="notice"><strong>É uma aproximação para conferir e ajustar.</strong> ' +
+    "A imagem foi analisada ampliada aqui no aparelho, sem custo: " + esc(impCountsText(draft.counts)) +
+    ". Cada elemento entra separado e arrastável no editor (área, ruas, rodovia, rio, pontos e nomes). " +
+    (named.length
+      ? "Os nomes entraram como “Editar nome” nas posições detectadas, sem leitura automática confiável do texto: corrija cada um na lista abaixo ou depois no editor — nenhum nome foi inventado como definitivo."
+      : "") +
+    " Salvar cria um cartão novo, sem tocar nos existentes.</p>" +
+    '<div class="grid-2" style="margin-top:1rem;align-items:start">' +
+    '<figure style="margin:0"><img src="' + esc(draft.originalUrl) + '" alt="Imagem original enviada para importar" ' +
+    'style="display:block;width:100%;height:auto;border-radius:0.75rem;outline:1px solid var(--border)" />' +
+    '<figcaption class="tiny dim" style="text-align:center;margin-top:0.3rem">Original enviada</figcaption></figure>' +
+    '<figure style="margin:0"><div id="imp-preview" class="svg-box" style="border-radius:0.75rem;overflow:hidden;outline:1px solid var(--border)">' +
+    cardSvg(draft.data, {}) + "</div>" +
+    '<figcaption class="tiny dim" style="text-align:center;margin-top:0.3rem">Elementos separados sobre o fundo do modelo (prévia)</figcaption></figure>' +
+    "</div>" +
+    '<section class="panel" style="margin-top:1rem" aria-label="Dados do cartão importado">' +
+    '<h2 style="font-size:1rem;margin:0">Localidade e número</h2>' +
+    '<p class="small dim" style="margin:0.4rem 0 0">Preencha como está no cartão/mapa; dá para corrigir depois no editor, em “Cartão: localidade, número e cores”.</p>' +
+    '<div class="row" style="align-items:flex-end;margin-top:0.75rem">' +
+    '<label class="field" style="flex:1 1 220px">Localidade' +
+    '<input id="imp-locality" aria-label="Localidade do cartão importado" placeholder="Ex.: SÃO MARCOS / PIRES DE CIMA" /></label>' +
+    '<label class="field" style="flex:0 1 140px">Terr. N.º' +
+    '<input id="imp-number" aria-label="Número do território importado" placeholder="Ex.: 1" /></label></div>' +
+    (named.length
+      ? '<h2 style="font-size:1rem;margin:1rem 0 0">Corrigir os nomes detectados</h2>' +
+        '<p class="small dim" style="margin:0.4rem 0 0">Na ordem em que aparecem no cartão. A prévia acima atualiza ao digitar; no editor dá para arrastar cada nome, ponto e linha.</p>' +
+        '<div class="grid-2" style="margin-top:0.75rem">' +
+        named.map(function (el, idx) {
+          var value = el.kind === "ref" ? String(el.name || "").replace(/\n/g, " ") : el.text;
+          return '<label class="field">' + (el.kind === "ref" ? "Ponto" : "Nome") + " " + (idx + 1) +
+            '<input data-imp-name="' + esc(el.id) + '" aria-label="Corrigir nome ' + (idx + 1) +
+            '" value="' + esc(value) + '" /></label>';
+        }).join("") + "</div>"
+      : "") +
+    '<label class="check-row" style="margin-top:0.75rem"><input type="checkbox" id="imp-keep-original" checked ' +
+    'aria-label="Guardar imagem original como referência oculta" /> Guardar a imagem original como referência oculta ' +
+    "(para conferir por baixo no editor; não sai na impressão nem na imagem baixada)</label>" +
+    '<p id="imp-error" role="alert" class="small warn-text hidden" style="margin:0.5rem 0 0"></p>' +
+    '<div class="row" style="margin-top:0.75rem">' +
+    '<button type="button" class="btn btn-primary btn-big" id="imp-save">Salvar como cartão novo e abrir o editor</button>' +
+    '<button type="button" class="btn btn-outline" id="imp-cancel">Cancelar sem salvar</button>' +
+    "</div></section></main>";
+
+  function refreshPreview() {
+    var box = $("#imp-preview");
+    if (box) box.innerHTML = cardSvg(draft.data, {});
+  }
+  $("#imp-locality").addEventListener("input", function (e) {
+    draft.data.locality = e.target.value;
+    refreshPreview();
+  });
+  $("#imp-number").addEventListener("input", function (e) {
+    draft.data.number = e.target.value;
+    refreshPreview();
+  });
+  $all("[data-imp-name]").forEach(function (input) {
+    input.addEventListener("input", function () {
+      var id = input.getAttribute("data-imp-name");
+      draft.data.elements.forEach(function (el) {
+        if (el.id !== id) return;
+        if (el.kind === "ref") {
+          var wasMultiline = String(el.name || "").indexOf("\n") >= 0;
+          el.name = wasMultiline && input.value.indexOf("Editar nome") === 0
+            ? input.value + "\n(edite)" : input.value;
+        } else {
+          el.text = input.value;
+        }
+      });
+      refreshPreview();
+    });
+  });
+  $("#imp-back").addEventListener("click", function () {
+    importDraft = null;
+    renderLibrary();
+  });
+  $("#imp-cancel").addEventListener("click", function () {
+    importDraft = null;
+    setNotice("Importação cancelada. Nenhum cartão foi criado nem alterado.");
+    renderLibrary();
+  });
+  $("#imp-save").addEventListener("click", function () {
+    var locality = $("#imp-locality").value.trim();
+    var number = $("#imp-number").value.trim();
+    var err = $("#imp-error");
+    if (!locality) {
+      err.textContent = "Informe a localidade para salvar o cartão novo.";
+      err.classList.remove("hidden");
+      $("#imp-locality").focus();
+      return;
+    }
+    if (!number) {
+      err.textContent = "Informe o número do território para salvar o cartão novo.";
+      err.classList.remove("hidden");
+      $("#imp-number").focus();
+      return;
+    }
+    err.classList.add("hidden");
+    var keepOriginal = $("#imp-keep-original").checked;
+    var data = clone(draft.data);
+    data.locality = locality;
+    data.number = number;
+    data.ref = keepOriginal ? {
+      x: draft.fitRect.x, y: draft.fitRect.y, w: draft.fitRect.w, h: draft.fitRect.h,
+      opacity: 0.45, visible: false
+    } : null;
+    var card = {
+      id: cardUid(), locality: locality, number: number, isExample: false,
+      data: data,
+      referenceDataUrl: keepOriginal ? draft.originalUrl : null,
+      referenceOriginalDataUrl: keepOriginal ? draft.originalUrl : null,
+      referenceCleanDataUrl: null,
+      referenceCleanBaseDataUrl: null,
+      updatedAt: new Date().toISOString()
+    };
+    library.cards.push(card);
+    var saved = saveLibrary(true);
+    importDraft = null;
+    setNotice("");
+    renderEditor(card.id);
+    if (E) {
+      E.notice = saved
+        ? "Cartão novo criado a partir da imagem, com os elementos separados e arrastáveis. Confira e ajuste: arraste área, ruas, rodovia, rio, pontos e nomes; corrija os “Editar nome”. " +
+          (keepOriginal ? "A imagem original ficou como referência oculta (painel de referência, “Mostrar por baixo”)." : "")
+        : storageError;
+      updateEditorChrome();
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ */
 /* Tela inicial: biblioteca de cartões                                */
 /* ------------------------------------------------------------------ */
 var appNotice = "";
@@ -867,6 +1876,25 @@ function renderLibrary() {
     '<p id="new-error" role="alert" class="small warn-text hidden" style="margin:0.5rem 0 0"></p>' +
     "</section>" +
 
+    '<section class="panel" aria-label="Importar cartão pronto ou mapa e separar elementos" style="margin-top:1.25rem">' +
+    '<h2 style="font-size:1rem;margin:0">Importar e separar elementos</h2>' +
+    '<p class="small dim" style="margin:0.5rem 0 0">Tem a imagem de um <strong>cartão pronto</strong> ou de um <strong>mapa</strong> ' +
+    "(área laranja, ruas pretas, rodovia grossa e rio azul, ou o mapa limpo claro)? Envie a imagem: ela é analisada ampliada " +
+    "aqui no aparelho, sem custo, e os elementos entram <strong>separados e arrastáveis</strong> sobre o fundo do modelo — " +
+    "quarteirões/área, ruas e linhas, rodovia, rio, pontos de referência e nomes nas posições detectadas. " +
+    "É uma <strong>aproximação para conferir e ajustar</strong>: os nomes entram como “Editar nome” para você corrigir " +
+    "(sem leitura automática confiável do texto, nenhum nome é inventado como definitivo), você preenche localidade e número, " +
+    "confere a prévia e salva como <strong>cartão novo</strong>, sem tocar nos existentes. A imagem original pode ficar " +
+    "guardada como referência oculta opcional.</p>" +
+    '<div class="row" style="margin-top:0.75rem">' +
+    '<button type="button" class="btn btn-primary" id="imp-card-btn">⬆ Cartão pronto: separar elementos</button>' +
+    '<button type="button" class="btn btn-accent-outline" id="imp-map-btn">⬆ Mapa: separar área, ruas, rodovia e rio</button>' +
+    '<input type="file" id="imp-card-file" accept="image/jpeg,image/png,image/webp" class="hidden" aria-label="Enviar imagem de cartão pronto para separar os elementos" />' +
+    '<input type="file" id="imp-map-file" accept="image/jpeg,image/png,image/webp" class="hidden" aria-label="Enviar imagem de mapa para separar área, ruas, rodovia e rio" />' +
+    "</div>" +
+    '<div id="imp-status"></div>' +
+    "</section>" +
+
     '<div class="row" style="margin-top:1.5rem">' +
     '<h2 style="font-size:1rem;margin:0;flex:1">Meus cartões</h2>' +
     '<input id="search" class="input" style="width:11rem;margin-top:0" aria-label="Buscar cartão por localidade ou número" placeholder="Buscar…" />' +
@@ -903,6 +1931,9 @@ function renderLibrary() {
     "<li>Pegando no <strong>pontinho</strong>, move só aquele canto. Pegando no <strong>meio de um trecho</strong>, estica só aquela linha. " +
     "Pegando no <strong>meio do quarteirão ou da forma</strong>, move o objeto todo.</li>" +
     "<li>Esconda a referência para conferir o mapa limpo e baixe a <strong>imagem do cartão</strong> ou a <strong>folha A4</strong>.</li>" +
+    "<li>Já tem um <strong>cartão pronto</strong> ou um <strong>mapa</strong> em imagem? Use <strong>Importar e separar elementos</strong>: " +
+    "a imagem é analisada ampliada no aparelho e área/quarteirões, ruas, rodovia grossa, rio azul, pontos e nomes entram separados e arrastáveis. " +
+    "Confira a prévia, corrija os “Editar nome”, preencha localidade e número e salve como cartão novo — é uma aproximação para ajustar no editor.</li>" +
     "<li>Terminou? Volte aqui e toque em <strong>Exportar biblioteca</strong> para enviar o arquivo JSON de volta ao João.</li>" +
     "</ol></details>" +
 
@@ -936,6 +1967,17 @@ function renderLibrary() {
     saveLibrary(true);
     setNotice("");
     renderEditor(card.id);
+  });
+
+  [["#imp-card-btn", "#imp-card-file", "card"], ["#imp-map-btn", "#imp-map-file", "map"]].forEach(function (cfg) {
+    var btn = $(cfg[0]), fileInput = $(cfg[1]);
+    if (!btn || !fileInput) return;
+    btn.addEventListener("click", function () { fileInput.click(); });
+    fileInput.addEventListener("change", function () {
+      var file = fileInput.files && fileInput.files[0];
+      fileInput.value = "";
+      if (file) impStartImport(file, cfg[2]);
+    });
   });
 
   function doExport() {
@@ -1511,7 +2553,8 @@ function renderSelectedPanel() {
   var selected = editorSelected();
   if (!selected) { box.innerHTML = ""; return; }
   var title = selected.kind === "area" ? "Área selecionada"
-    : selected.kind === "road" ? "Via selecionada"
+    : selected.kind === "road" ? (selected.role === "highway" ? "Rodovia selecionada"
+      : selected.role === "river" ? "Rio selecionado" : "Via selecionada")
     : selected.kind === "ref" ? "Ponto de referência"
     : selected.kind === "shape" ? "Forma selecionada — " + SHAPE_LABELS[selected.shape]
     : "Nome de via";
@@ -1550,7 +2593,9 @@ function renderSelectedPanel() {
   }
   if (selected.kind === "road") {
     html += '<div class="row" style="margin-top:0.75rem;gap:1rem">' +
-      sliderRow("Espessura", "Espessura da via selecionada", 2, 16, selected.width) +
+      sliderRow("Espessura", "Espessura da via selecionada", 2, 24, selected.width) +
+      '<label class="row small">Cor da linha <input type="color" class="color-input" id="road-color" aria-label="Escolher cor da via, rodovia ou rio selecionado" value="' +
+      esc(selected.color || E.data.roadColor || "#111111") + '" /></label>' +
       '<label class="check-row"><input type="checkbox" id="road-dashed" aria-label="Via tracejada"' +
       (selected.dashed ? " checked" : "") + " /> Tracejada (continuação)</label>" +
       '<p class="tiny dim" style="width:100%;margin:0">Pegue no meio de um trecho da via (losanguinho verde) para esticar só aquela linha, sem sair o resto do lugar; pegue num ponto branco para mover só aquele canto. Para mover a via toda, ligue “Mover objeto todo” abaixo do cartão.</p></div>';
@@ -1637,6 +2682,8 @@ function renderSelectedPanel() {
   }
   if (selected.kind === "road") {
     bindSlider("Espessura da via selecionada", "", function (v) { patchElement(selected.id, { width: v }); });
+    var roadColor = $("#road-color");
+    if (roadColor) roadColor.addEventListener("input", function (e) { patchElement(selected.id, { color: e.target.value }); });
     $("#road-dashed").addEventListener("change", function (e) { patchElement(selected.id, { dashed: e.target.checked }); });
   }
   if (selected.kind === "shape") {
@@ -5506,6 +6553,11 @@ function renderWorkflow() {
           ">Desfazer estilização (voltar ao mapa limpo)</button>"
         : "") +
       '<button type="button" class="btn btn-outline" id="wf-back-2">Voltar à Etapa 2</button></div>';
+  } else if (wf && wf.imported) {
+    html += '<p class="small" style="margin:0.6rem 0 0"><strong>Cartão criado a partir de imagem importada.</strong> ' +
+      "Os elementos foram separados automaticamente (aproximação): arraste área/quarteirões, ruas, rodovia, rio, pontos e nomes para ajustar, " +
+      "corrija os “Editar nome” e apague o que tiver sobrado. A imagem original, se guardada, fica como referência oculta no painel abaixo " +
+      "e não sai na impressão nem na imagem baixada.</p>";
   } else {
     var doneStyled = Boolean(wf && wf.style);
     html += '<p class="small" style="margin:0.6rem 0 0"><strong>Processo concluído.</strong> ' +
@@ -5928,10 +6980,15 @@ function renderRefPanel() {
   if (!E) return;
   var hasRef = Boolean(E.card.referenceDataUrl);
   var isMapImage = Boolean(E.data.ref && E.data.ref.mapImage);
+  var isImported = Boolean(E.data.workflow && E.data.workflow.imported);
   var html = '<details class="panel" style="margin-top:1rem"' + (hasRef ? "" : " open") + ">" +
-    "<summary>" + (isMapImage ? "Mapa do cartão (imagem final)" : "Imagem de referência (print do mapa)") + "</summary>" +
+    "<summary>" + (isMapImage ? "Mapa do cartão (imagem final)"
+      : isImported && hasRef ? "Imagem original importada (referência oculta)"
+      : "Imagem de referência (print do mapa)") + "</summary>" +
     '<div style="display:grid;gap:0.75rem;margin-top:0.75rem">' +
-    (isMapImage
+    (isImported && hasRef
+      ? '<p class="small dim" style="margin:0">Esta é a imagem original de onde os elementos foram separados. Ela fica oculta e <strong>não sai</strong> na impressão nem na imagem baixada. Ligue “Mostrar por baixo” para conferir os elementos separados sobre o original e ajustar posições; trocar a imagem inicia o processo em 3 etapas a partir de um print novo.</p>'
+      : isMapImage
       ? '<p class="small dim" style="margin:0">Este cartão já vem com o mapa pronto como imagem final: ele aparece no cartão, na imagem baixada e na folha A4, com os pontos de referência e nomes de vias por cima. Trocar a imagem inicia o processo em 3 etapas a partir de um print novo; remover apaga o mapa do cartão.</p>'
       : '<p class="small dim" style="margin:0">Suba o print do Google Maps com a área demarcada. Ao adicionar, o aplicativo inicia a Etapa 1: deixa só o desenho e as cores, sem escrita, pin, ícone ou legenda, para você conferir e aprovar. A imagem fica por baixo para você desenhar por cima e não sai na impressão nem na imagem baixada.</p>') +
     '<input type="file" id="ref-file" accept="image/jpeg,image/png,image/webp" class="hidden" aria-label="Enviar imagem de referência" />' +
