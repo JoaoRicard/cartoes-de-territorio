@@ -6,7 +6,7 @@
    de cartões continua no localStorage do navegador, sem ser tocada. */
 "use strict";
 
-var CACHE = "cartoes-territorio-v2";
+var CACHE = "cartoes-territorio-v3";
 var APP_SHELL = [
   "./",
   "./index.html",
@@ -16,7 +16,7 @@ var APP_SHELL = [
   "./icon-maskable-512.png",
   "./apple-touch-icon.png",
   "./assets/santa-vitoria-6-sem-borda.jpg",
-  "./assets/frades-8.png"
+  "./assets/frades-8-cartao.png"
 ];
 
 self.addEventListener("install", function (event) {
