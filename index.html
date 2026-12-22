@@ -588,12 +588,14 @@ function parseImportedLibrary(text) {
    guardado em memória como data URL. No navegador ele já aparece pelo
    caminho em assets/ enquanto a leitura não termina. */
 var santaVitoria6MapDataUrl = null;
+var santaVitoria6MapPromise = null;
 function resolveReferenceUrl(url) {
   return url === SANTA_VITORIA_6_MAP && santaVitoria6MapDataUrl ? santaVitoria6MapDataUrl : url;
 }
 function preloadSantaVitoria6Map() {
-  if (typeof fetch !== "function" || typeof FileReader !== "function") return;
-  fetch(SANTA_VITORIA_6_MAP).then(function (response) {
+  if (santaVitoria6MapPromise) return santaVitoria6MapPromise;
+  if (typeof fetch !== "function" || typeof FileReader !== "function") return Promise.resolve(null);
+  santaVitoria6MapPromise = fetch(SANTA_VITORIA_6_MAP).then(function (response) {
     if (!response.ok) throw new Error("mapa");
     return response.blob();
   }).then(function (blob) {
@@ -607,7 +609,8 @@ function preloadSantaVitoria6Map() {
     santaVitoria6MapDataUrl = dataUrl;
     if (E && E.card.referenceDataUrl === SANTA_VITORIA_6_MAP) updateSvg();
     else if ($("#card-list")) renderCardList($("#search") ? $("#search").value : "");
-  }).catch(function () { /* sem leitura, o mapa segue pelo caminho em assets/ */ });
+  }).catch(function () { /* sem leitura, o mapa segue pelo caminho em assets/ */ return null; });
+  return santaVitoria6MapPromise;
 }
 var clipSeq = 0;
 function cardSvg(data, opts) {
@@ -826,6 +829,97 @@ function svgToImage(svg, width, height) {
 }
 function canvasToPng(canvas) {
   return new Promise(function (resolve) { canvas.toBlob(resolve, "image/png"); });
+}
+
+/* Salvar só o cartão em PNG, sem folha A4: imagem limpa do cartão
+   inteiro (14,5 × 9 cm) COM borda branca ao redor, proporcional à
+   da imagem de referência (margem fina nas laterais e um pouco
+   maior em cima/embaixo), sem referência/decalque de desenho, sem
+   alças e sem interface. Só entra a imagem final do cartão quando
+   ela existe (ref.mapImage, ex.: Terr. 6).
+   Cartão: 2900 × 1800 px = 200 px/cm; a borda branca entra por fora
+   dessas medidas, então o bloco pHYs (20000 px/m) mantém o cartão
+   em 14,5 × 9 cm ao imprimir a 100%, com a margem branca em volta. */
+var CARD_PNG_W = 2900, CARD_PNG_H = 1800, CARD_PNG_PX_PER_METER = 20000;
+var CARD_PNG_BORDER_X = 47, CARD_PNG_BORDER_Y = 71;
+function pngCrc32(bytes) {
+  var table = pngCrc32.table;
+  if (!table) {
+    table = pngCrc32.table = [];
+    for (var n = 0; n < 256; n += 1) {
+      var c = n;
+      for (var k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      table[n] = c >>> 0;
+    }
+  }
+  var crc = 0xffffffff;
+  for (var i = 0; i < bytes.length; i += 1) crc = table[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+function pngWithCardSize(blob) {
+  if (!blob || typeof blob.arrayBuffer !== "function") return Promise.resolve(blob);
+  return blob.arrayBuffer().then(function (buffer) {
+    var bytes = new Uint8Array(buffer);
+    var signature = [137, 80, 78, 71, 13, 10, 26, 10];
+    if (bytes.length < 33) return blob;
+    for (var i = 0; i < 8; i += 1) if (bytes[i] !== signature[i]) return blob;
+    function writePhys(target, offset) {
+      var view = new DataView(target.buffer, target.byteOffset, target.byteLength);
+      view.setUint32(offset, 9);
+      target.set([112, 72, 89, 115], offset + 4); /* pHYs */
+      view.setUint32(offset + 8, CARD_PNG_PX_PER_METER);
+      view.setUint32(offset + 12, CARD_PNG_PX_PER_METER);
+      target[offset + 16] = 1; /* unidade: metro */
+      view.setUint32(offset + 17, pngCrc32(target.subarray(offset + 4, offset + 17)));
+    }
+    /* Se já houver pHYs, corrige no lugar; senão insere após o IHDR. */
+    var offset = 8;
+    while (offset + 8 <= bytes.length) {
+      var length = new DataView(bytes.buffer, bytes.byteOffset + offset, 4).getUint32(0);
+      var type = String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]);
+      if (type === "pHYs" && length === 9) {
+        var fixed = new Uint8Array(bytes);
+        writePhys(fixed, offset);
+        return new Blob([fixed], { type: "image/png" });
+      }
+      if (type === "IDAT" || offset + 12 + length > bytes.length) break;
+      offset += 12 + length;
+    }
+    var out = new Uint8Array(bytes.length + 21);
+    out.set(bytes.subarray(0, 33), 0); /* assinatura + IHDR */
+    writePhys(out, 33);
+    out.set(bytes.subarray(33), 54);
+    return new Blob([out], { type: "image/png" });
+  }).catch(function () { return blob; });
+}
+function downloadCardPng(card, dataOverride) {
+  var data = normalizeData(clone(dataOverride || (card && card.data) || {}),
+    (dataOverride && dataOverride.locality) || (card && card.locality),
+    (dataOverride && dataOverride.number) || (card && card.number));
+  var wait = card && card.referenceDataUrl === SANTA_VITORIA_6_MAP && !santaVitoria6MapDataUrl
+    ? preloadSantaVitoria6Map() : Promise.resolve(null);
+  return Promise.resolve(wait).then(function () {
+    var holder = document.createElement("div");
+    holder.innerHTML = cardSvg(data, { referenceUrl: card ? card.referenceDataUrl : null });
+    var svg = holder.querySelector("svg");
+    if (!svg) throw new Error("svg");
+    return svgToImage(svg, CARD_PNG_W, CARD_PNG_H);
+  }).then(function (img) {
+    var canvas = document.createElement("canvas");
+    canvas.width = CARD_PNG_W + CARD_PNG_BORDER_X * 2;
+    canvas.height = CARD_PNG_H + CARD_PNG_BORDER_Y * 2;
+    var ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, CARD_PNG_BORDER_X, CARD_PNG_BORDER_Y, CARD_PNG_W, CARD_PNG_H);
+    return canvasToPng(canvas);
+  }).then(function (blob) {
+    if (!blob) throw new Error("blob");
+    return pngWithCardSize(blob);
+  }).then(function (blob) {
+    downloadBlob(blob, "cartao-" + fileSlug(data.locality) + "-" + fileSlug(data.number) + ".png");
+    return data;
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1950,7 +2044,7 @@ function renderLibrary() {
     "navegue com <strong>Mover vista</strong> e volte com <strong>Ajustar à tela</strong>.</li>" +
     "<li>Pegando no <strong>pontinho</strong>, move só aquele canto. Pegando no <strong>meio de um trecho</strong>, estica só aquela linha. " +
     "Pegando no <strong>meio do quarteirão ou da forma</strong>, move o objeto todo.</li>" +
-    "<li>Esconda a referência para conferir o mapa limpo e baixe a <strong>imagem do cartão</strong> ou a <strong>folha A4</strong>.</li>" +
+    "<li>Esconda a referência para conferir o mapa limpo e toque em <strong>Salvar só o cartão (PNG)</strong> — na biblioteca ou no editor, ao lado da <strong>Folha A4</strong> — para baixar somente o cartão limpo em 14,5 × 9 cm, com borda branca ao redor e sem folha A4. Para imprimir, use a <strong>folha A4</strong>.</li>" +
     "<li>Já tem um <strong>cartão pronto</strong> ou um <strong>mapa</strong> em imagem? Use <strong>Importar e separar elementos</strong>: " +
     "a imagem é analisada ampliada no aparelho e área/quarteirões, ruas, rodovia grossa, rio azul, pontos e nomes entram separados e arrastáveis. " +
     "Confira a prévia, corrija os “Editar nome”, preencha localidade e número e salve como cartão novo — é uma aproximação para ajustar no editor.</li>" +
@@ -2126,6 +2220,9 @@ function renderCardList(search) {
       "Atualizado em " + new Date(card.updatedAt).toLocaleDateString("pt-BR") + "</p>" +
       '<div class="row" style="margin-top:0.6rem" data-actions="' + esc(card.id) + '">' +
       '<button type="button" class="btn btn-primary" data-open="' + esc(card.id) + '">Abrir</button>' +
+      '<button type="button" class="btn btn-accent-outline" style="border-width:2px" data-png="' + esc(card.id) +
+      '" aria-label="Salvar só o cartão ' + esc(card.locality) + ", território " + esc(card.number) +
+      ' em PNG, sem folha A4">⬇ Salvar só o cartão (PNG)</button>' +
       '<button type="button" class="btn btn-outline" data-print="' + esc(card.id) + '">Folha A4</button>' +
       '<button type="button" class="btn btn-outline" data-duplicate="' + esc(card.id) + '">Duplicar</button>' +
       '<button type="button" class="btn btn-danger" data-delete="' + esc(card.id) + '">Excluir</button>' +
@@ -2134,6 +2231,22 @@ function renderCardList(search) {
 
   $all("[data-open]", box).forEach(function (btn) {
     btn.addEventListener("click", function () { setNotice(""); renderEditor(btn.getAttribute("data-open")); });
+  });
+  $all("[data-png]", box).forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var card = findCard(btn.getAttribute("data-png"));
+      if (!card || btn.disabled) return;
+      var label = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Gerando PNG…";
+      downloadCardPng(card).then(function () {
+        btn.textContent = "PNG baixado ✓";
+      }).catch(function () {
+        btn.textContent = "Não foi possível gerar o PNG";
+      }).then(function () {
+        setTimeout(function () { btn.disabled = false; btn.textContent = label; }, 2600);
+      });
+    });
   });
   $all("[data-print]", box).forEach(function (btn) {
     btn.addEventListener("click", function () {
@@ -2251,12 +2364,12 @@ function renderEditor(cardId) {
     '<div id="settings-box"></div>' +
 
     '<div class="row" style="margin-top:1.25rem">' +
-    '<button type="button" class="btn btn-primary" id="print-btn" style="padding:0.8rem 1.25rem">Folha A4 para imprimir</button>' +
-    '<button type="button" class="btn btn-accent-outline" id="png-btn" style="padding:0.8rem 1.25rem">Baixar imagem do cartão</button>' +
+    '<button type="button" class="btn btn-primary btn-big" id="png-btn">⬇ Salvar só o cartão (PNG)</button>' +
+    '<button type="button" class="btn btn-accent-outline btn-big" id="print-btn" style="border-width:2px">Folha A4 para imprimir</button>' +
     "</div>" +
     '<p class="tiny dim">' + (card.data && card.data.ref && card.data.ref.mapImage
-      ? "A imagem baixada e a folha A4 levam o cartão completo, com o mapa e os nomes por cima. Ao terminar, volte aos cartões e exporte a biblioteca para enviar o arquivo JSON de volta."
-      : "A imagem baixada é só o cartão limpo, para compartilhar com quem vai ao local. A referência por baixo nunca entra na imagem nem na folha. Ao terminar, volte aos cartões e exporte a biblioteca para enviar o arquivo JSON de volta.") + "</p>" +
+      ? "“Salvar só o cartão (PNG)” baixa somente este cartão, limpo, em 14,5 × 9 cm, com borda branca ao redor e sem folha A4 — com o mapa e os nomes por cima. A folha A4 é a opção para imprimir 1 ou 3 cartões. Ao terminar, volte aos cartões e exporte a biblioteca para enviar o arquivo JSON de volta."
+      : "“Salvar só o cartão (PNG)” baixa somente este cartão, limpo, em 14,5 × 9 cm, com borda branca ao redor e sem folha A4, para compartilhar com quem vai ao local. A referência/decalque por baixo nunca entra no PNG nem na folha. Ao terminar, volte aos cartões e exporte a biblioteca para enviar o arquivo JSON de volta.") + "</p>" +
     "</main>";
 
   $("#back-btn").addEventListener("click", function () {
@@ -7207,23 +7320,18 @@ function renderSettingsPanel() {
 }
 
 function exportCardPng() {
-  var svg = $("#svg-box svg");
-  if (!svg) return;
-  svgToImage(svg, 2900, 1800).then(function (img) {
-    var canvas = document.createElement("canvas");
-    canvas.width = 2900; canvas.height = 1800;
-    var ctx = canvas.getContext("2d");
-    ctx.drawImage(img, 0, 0, 2900, 1800);
-    return canvasToPng(canvas);
-  }).then(function (blob) {
-    if (!blob) throw new Error("blob");
-    downloadBlob(blob, "cartao-" + fileSlug(E.data.locality) + "-" + fileSlug(E.data.number) + ".png");
+  if (!E) return;
+  var btn = $("#png-btn");
+  if (btn && btn.disabled) return;
+  if (btn) { btn.disabled = true; btn.textContent = "Gerando PNG…"; }
+  downloadCardPng(E.card, E.data).then(function () {
     E.notice = E.data.ref && E.data.ref.mapImage
-      ? "Imagem do cartão baixada, com o mapa e os nomes."
-      : "Imagem do cartão baixada (sem a referência por baixo).";
-    updateEditorChrome();
+      ? "PNG só do cartão baixado (14,5 × 9 cm, sem folha A4), com o mapa e os nomes."
+      : "PNG só do cartão baixado (14,5 × 9 cm, sem folha A4 e sem a referência por baixo).";
   }).catch(function () {
-    E.notice = "Não foi possível gerar a imagem do cartão.";
+    E.notice = "Não foi possível gerar o PNG do cartão.";
+  }).then(function () {
+    if (btn) { btn.disabled = false; btn.textContent = "⬇ Salvar só o cartão (PNG)"; }
     updateEditorChrome();
   });
 }
