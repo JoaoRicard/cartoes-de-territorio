@@ -5,8 +5,45 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <meta name="description" content="Monte cartões de mapa de território rural de 14,5 × 9 cm desenhando sobre o print do mapa, imprima em A4 a 100% e compartilhe a biblioteca em arquivo JSON." />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#1e4d2e" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#141a12" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Territórios" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='18' fill='%23cfe8c9'/%3E%3Cpolygon points='18,66 42,34 66,42 82,66 58,84 30,84' fill='%23f7b267'/%3E%3Cpolyline points='14,78 48,58 86,72' fill='none' stroke='%23111' stroke-width='6' stroke-linecap='round'/%3E%3Ccircle cx='62' cy='38' r='7' fill='%23111'/%3E%3C/svg%3E" />
     <title>Cartões de Território</title>
+    <script>
+      /* Aplicativo instalável (PWA): no GitHub Pages, manifest, service
+         worker e ícones ficam na raiz do repositório, ao lado deste
+         index.html (caminhos relativos, valem para /cartoes-de-territorio/).
+         Fora do Pages (prévia do Muse), os mesmos arquivos são servidos de
+         assets/, então os caminhos apontam para lá e o service worker não
+         é registrado (ele só controla a pasta onde está). */
+      (function () {
+        var onPages = /\.github\.io$/i.test(window.location.hostname);
+        var base = onPages ? "" : "assets/";
+        window.PWA_BASE = base;
+        function addLink(rel, href, extra) {
+          var link = document.createElement("link");
+          link.rel = rel;
+          link.href = href;
+          if (extra) { for (var k in extra) link.setAttribute(k, extra[k]); }
+          document.head.appendChild(link);
+        }
+        addLink("manifest", base + "manifest.webmanifest");
+        addLink("apple-touch-icon", base + "apple-touch-icon.png", { sizes: "180x180" });
+        addLink("icon", base + "icon-192.png", { sizes: "192x192", type: "image/png" });
+        if (!base && "serviceWorker" in navigator &&
+            (window.location.protocol === "https:" || window.location.hostname === "localhost")) {
+          window.addEventListener("load", function () {
+            navigator.serviceWorker.register("sw.js", { scope: "./" }).catch(function () {
+              /* Sem service worker o aplicativo continua funcionando no navegador. */
+            });
+          });
+        }
+      })();
+    </script>
     <style>
       :root {
         color-scheme: light dark;
@@ -59,6 +96,10 @@
       h1.serif, h2.serif { font-family: var(--serif); }
       .panel { background: var(--surface); border-radius: 1rem; padding: 1rem; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
       .notice { margin-top: 0.75rem; border-radius: 0.5rem; background: var(--accent-soft); padding: 0.5rem 0.75rem; font-size: 0.875rem; }
+      .install-head { display: flex; align-items: center; gap: 0.75rem; }
+      .install-head img { width: 48px; height: 48px; border-radius: 12px; flex: none; }
+      .install-steps { margin: 0.5rem 0 0; padding-left: 1.25rem; }
+      .install-steps li { margin-top: 0.35rem; }
       .notice-warn { background: var(--warn-soft); color: var(--warn); }
       .btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; border-radius: 0.5rem; padding: 0.55rem 0.9rem; font-size: 0.875rem; font-weight: 600; border: 1px solid transparent; text-decoration: none; }
       .btn-primary { background: var(--accent); color: var(--on-accent); }
@@ -1943,6 +1984,102 @@ function noticeHtml() {
   return html;
 }
 
+/* Instalar como aplicativo (PWA): botão visível na biblioteca. Quando o
+   navegador oferece a instalação (beforeinstallprompt, Android/Chrome),
+   o botão abre a janela oficial; quando não oferece, o botão mostra o
+   caminho manual. Já instalado/aberto pelo ícone, o painel muda para o
+   aviso de instalado. Instalar não apaga nem move a biblioteca salva
+   neste navegador — é o mesmo endereço, só ganha ícone e tela cheia. */
+var PWA_BASE = window.PWA_BASE || "";
+var deferredInstallPrompt = null;
+var appInstalled = false;
+
+function isStandaloneApp() {
+  try {
+    return window.matchMedia("(display-mode: standalone)").matches ||
+      window.matchMedia("(display-mode: fullscreen)").matches ||
+      window.navigator.standalone === true;
+  } catch (e) { return false; }
+}
+
+window.addEventListener("beforeinstallprompt", function (e) {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  updateInstallPanel();
+});
+window.addEventListener("appinstalled", function () {
+  appInstalled = true;
+  deferredInstallPrompt = null;
+  updateInstallPanel();
+});
+
+function installPanelInner() {
+  var head =
+    '<div class="install-head"><img src="' + PWA_BASE + 'icon-192.png" alt="" width="48" height="48" />' +
+    '<div><h2 style="font-size:1rem;margin:0">Aplicativo no celular</h2>' +
+    '<p class="small dim" style="margin:0.25rem 0 0">';
+  if (appInstalled || isStandaloneApp()) {
+    return head +
+      "Instalado — você já está abrindo pelo ícone, em tela cheia e com uso offline. " +
+      "Os cartões continuam salvos neste aparelho.</p></div></div>";
+  }
+  return head +
+    "Instale para abrir direto pelo ícone na tela inicial, em tela cheia e funcionando offline. " +
+    "Instalar não apaga os cartões já salvos neste navegador.</p></div></div>" +
+    '<div class="row" style="margin-top:0.75rem">' +
+    '<button type="button" class="btn btn-primary btn-big" id="install-btn">⬇ Instalar aplicativo</button>' +
+    "</div>" +
+    '<details id="install-help" style="margin-top:0.75rem">' +
+    '<summary class="small" style="cursor:pointer;font-weight:600">Se a janela de instalação não aparecer</summary>' +
+    '<ol class="install-steps small">' +
+    "<li><strong>Android (Chrome):</strong> toque no menu <strong>⋮</strong> do Chrome e escolha " +
+    "<strong>Instalar aplicativo</strong> (ou <strong>Adicionar à tela inicial</strong>), depois confirme em " +
+    "<strong>Instalar</strong>/<strong>Adicionar</strong>. O ícone <strong>Territórios</strong> aparece na tela inicial.</li>" +
+    "<li><strong>iPhone/iPad (Safari):</strong> toque em <strong>Compartilhar</strong> e depois em " +
+    "<strong>Adicionar à Tela de Início</strong>.</li>" +
+    "<li>Depois de instalado, abra pelo ícone: é o mesmo aplicativo e a mesma biblioteca deste navegador, " +
+    "e ele abre mesmo sem internet.</li>" +
+    "</ol></details>";
+}
+
+function installPanelHtml() {
+  return '<section class="panel" id="install-panel" aria-label="Instalar aplicativo" style="margin-top:1.25rem">' +
+    installPanelInner() + "</section>";
+}
+
+function wireInstallPanel() {
+  var btn = $("#install-btn");
+  if (!btn) return;
+  btn.addEventListener("click", function () {
+    if (!deferredInstallPrompt) {
+      var help = $("#install-help");
+      if (help) {
+        help.open = true;
+        help.scrollIntoView({ block: "nearest" });
+      }
+      return;
+    }
+    var promptEvent = deferredInstallPrompt;
+    deferredInstallPrompt = null;
+    promptEvent.prompt();
+    if (promptEvent.userChoice && promptEvent.userChoice.then) {
+      promptEvent.userChoice.then(function (choice) {
+        if (choice && choice.outcome === "accepted") {
+          appInstalled = true;
+          updateInstallPanel();
+        }
+      }).catch(function () { /* janela fechada sem escolher: botão segue disponível */ });
+    }
+  });
+}
+
+function updateInstallPanel() {
+  var panel = $("#install-panel");
+  if (!panel) return;
+  panel.innerHTML = installPanelInner();
+  wireInstallPanel();
+}
+
 function renderLibrary() {
   var app = $("#app");
   var cards = sortedCards();
@@ -1963,6 +2100,8 @@ function renderLibrary() {
         "Elas estão salvas neste aparelho, mas só chegam à outra pessoa quando você exportar o arquivo JSON e enviar. " +
         '<div class="row" style="margin-top:0.5rem"><button type="button" class="btn btn-primary" id="dirty-export">Exportar biblioteca agora</button></div></div>'
       : "") +
+
+    installPanelHtml() +
 
     '<section class="panel" aria-label="Compartilhar a biblioteca" style="margin-top:1.25rem">' +
     '<h2 style="font-size:1rem;margin:0">Enviar e receber cartões (arquivo JSON)</h2>' +
@@ -2059,10 +2198,12 @@ function renderLibrary() {
     '<details class="panel"><summary>Onde os cartões ficam salvos?</summary>' +
     '<p class="small">Neste navegador, neste aparelho — sem conta e sem servidor. Se trocar de celular, limpar os dados do ' +
     "navegador ou abrir em outro navegador, a biblioteca daqui não vai junto. Por isso, exporte o arquivo JSON sempre que " +
-    "fizer alterações importantes e guarde/envie esse arquivo: ele é a cópia de segurança e o jeito de trocar os cartões entre pessoas.</p></details>" +
+    "fizer alterações importantes e guarde/envie esse arquivo: ele é a cópia de segurança e o jeito de trocar os cartões entre pessoas. " +
+    "Instalar o aplicativo não muda nada disso: abrindo pelo ícone é a mesma biblioteca deste navegador, e ele funciona offline.</p></details>" +
     "</main>";
 
   renderCardList("");
+  wireInstallPanel();
   $("#search").addEventListener("input", function (e) { renderCardList(e.target.value); });
 
   $("#create-btn").addEventListener("click", function () {
