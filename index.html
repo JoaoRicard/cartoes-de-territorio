@@ -157,6 +157,15 @@
       ol.steps { margin: 0.75rem 0 0; padding-left: 1.25rem; }
       ol.steps li { margin-top: 0.5rem; }
       .hidden { display: none !important; }
+      /* Seletor de arquivo tocável de verdade: o input fica invisível
+         POR CIMA do botão (não display:none), então o toque abre o
+         seletor nativamente no celular, sem depender de clique
+         programático num campo escondido — que em alguns navegadores/
+         PWA simplesmente não fazia nada. */
+      .file-pick { position: relative; display: inline-flex; }
+      .file-pick > input[type="file"] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+      .file-pick:focus-within > label { outline: 3px solid var(--accent); outline-offset: 2px; }
+      .file-pick > label { cursor: pointer; }
       .wf-steps { display: flex; gap: 0.4rem; margin: 0.75rem 0 0; padding: 0; list-style: none; }
       .wf-step { flex: 1; border-radius: 0.6rem; border: 1px solid var(--border); background: var(--bg); padding: 0.5rem 0.4rem; text-align: center; font-size: 0.78rem; font-weight: 600; color: var(--dim); }
       .wf-step .wf-num { display: block; font-size: 1rem; font-weight: 800; }
@@ -951,26 +960,53 @@ function normalizeCard(raw) {
   if (!raw || typeof raw !== "object") return null;
   var locality = String(raw.locality || (raw.data && raw.data.locality) || "");
   var number = String(raw.number || (raw.data && raw.data.number) || "");
+  /* Cópias iguais da mesma imagem são guardadas uma vez só no
+     navegador (marcadores abaixo) para não estourar o espaço do
+     localStorage; aqui elas voltam a apontar para a mesma imagem. */
+  var refUrl = validImageUrl(raw.referenceDataUrl);
+  var cleanUrl = raw.referenceCleanDataUrl === "@mesma-imagem" ? refUrl
+    : validImageUrl(raw.referenceCleanDataUrl);
+  function resolveCopy(value) {
+    if (value === "@mesma-imagem") return refUrl;
+    if (value === "@mesmo-limpo") return cleanUrl;
+    return validImageUrl(value);
+  }
   return fixSavedTerr8Card({
     id: String(raw.id || cardUid()),
     seedKey: raw.seedKey ? String(raw.seedKey) : undefined,
     locality: locality, number: number,
     isExample: Boolean(raw.isExample),
     data: normalizeData(raw.data, locality, number),
-    referenceDataUrl: validImageUrl(raw.referenceDataUrl),
-    referenceOriginalDataUrl: validImageUrl(raw.referenceOriginalDataUrl),
-    referenceCleanDataUrl: validImageUrl(raw.referenceCleanDataUrl),
-    referenceCleanBaseDataUrl: validImageUrl(raw.referenceCleanBaseDataUrl),
+    referenceDataUrl: refUrl,
+    referenceOriginalDataUrl: resolveCopy(raw.referenceOriginalDataUrl),
+    referenceCleanDataUrl: cleanUrl,
+    referenceCleanBaseDataUrl: resolveCopy(raw.referenceCleanBaseDataUrl),
     updatedAt: raw.updatedAt || new Date().toISOString()
   });
 }
+function libraryForStorage() {
+  var copy = {};
+  Object.keys(library).forEach(function (k) { copy[k] = library[k]; });
+  copy.cards = library.cards.map(function (card) {
+    var c = {};
+    Object.keys(card).forEach(function (k) { c[k] = card[k]; });
+    ["referenceOriginalDataUrl", "referenceCleanDataUrl", "referenceCleanBaseDataUrl"].forEach(function (k) {
+      var v = c[k];
+      if (!v || typeof v !== "string" || v.indexOf("data:image/") !== 0) return;
+      if (v === c.referenceDataUrl) c[k] = "@mesma-imagem";
+      else if (k !== "referenceCleanDataUrl" && v === c.referenceCleanDataUrl) c[k] = "@mesmo-limpo";
+    });
+    return c;
+  });
+  return copy;
+}
 function persistLibrary() {
   try {
-    localStorage.setItem(LS_KEY, JSON.stringify(library));
+    localStorage.setItem(LS_KEY, JSON.stringify(libraryForStorage()));
     storageError = "";
     return true;
   } catch (e) {
-    storageError = "O navegador ficou sem espaço para salvar. Exporte a biblioteca e remova imagens de referência grandes.";
+    storageError = "O navegador ficou sem espaço para salvar neste aparelho. Exporte a biblioteca (JSON) como cópia de segurança e remova imagens de referência grandes de cartões antigos; depois importe a imagem de novo.";
     return false;
   }
 }
@@ -2150,7 +2186,12 @@ function impFindBounds(img) {
 function impStartImport(file, mode) {
   var status = $("#imp-status");
   if (status) status.innerHTML = '<p role="status" class="notice">Analisando a imagem ampliada e separando os elementos…</p>';
-  var url = URL.createObjectURL(file);
+  var url;
+  try { url = URL.createObjectURL(file); }
+  catch (e) {
+    if (status) status.innerHTML = '<p role="alert" class="notice notice-warn">Não foi possível abrir essa imagem neste navegador. Tente uma captura de tela em JPG ou PNG.</p>';
+    return;
+  }
   var img = new Image();
   img.onload = function () {
     /* Deixa a mensagem aparecer antes da análise (que é local). */
@@ -2221,7 +2262,7 @@ function impStartImport(file, mode) {
   img.onerror = function () {
     URL.revokeObjectURL(url);
     if (status) {
-      status.innerHTML = '<p role="alert" class="notice notice-warn">Não foi possível abrir essa imagem. Use JPG, PNG ou WebP.</p>';
+      status.innerHTML = '<p role="alert" class="notice notice-warn">Não foi possível abrir essa imagem neste navegador (formato não aceito, como HEIC). Use JPG, PNG ou WebP — ou importe uma captura de tela dela.</p>';
     }
   };
   img.src = url;
@@ -2517,8 +2558,8 @@ function renderLibrary() {
     esc(exportedText) + "</p>" +
     '<div class="row" style="margin-top:0.75rem">' +
     '<button type="button" class="btn btn-primary" id="export-btn">⬇ Exportar biblioteca (JSON)</button>' +
-    '<button type="button" class="btn btn-accent-outline" id="import-btn">⬆ Importar biblioteca (JSON)</button>' +
-    '<input type="file" id="import-file" accept="application/json,.json" class="hidden" aria-label="Escolher arquivo JSON da biblioteca" />' +
+    '<span class="file-pick"><label class="btn btn-accent-outline" for="import-file">⬆ Importar biblioteca (JSON)</label>' +
+    '<input type="file" id="import-file" accept="application/json,.json" aria-label="Escolher arquivo JSON da biblioteca" /></span>' +
     "</div>" +
     '<div id="import-confirm"></div>' +
     "</section>" +
@@ -2546,10 +2587,10 @@ function renderLibrary() {
     "confere a prévia e salva como <strong>cartão novo</strong>, sem tocar nos existentes. A imagem original pode ficar " +
     "guardada como referência oculta opcional.</p>" +
     '<div class="row" style="margin-top:0.75rem">' +
-    '<button type="button" class="btn btn-primary" id="imp-card-btn">⬆ Cartão pronto: separar elementos</button>' +
-    '<button type="button" class="btn btn-accent-outline" id="imp-map-btn">⬆ Mapa: separar área, ruas, rodovia e rio</button>' +
-    '<input type="file" id="imp-card-file" accept="image/jpeg,image/png,image/webp" class="hidden" aria-label="Enviar imagem de cartão pronto para separar os elementos" />' +
-    '<input type="file" id="imp-map-file" accept="image/jpeg,image/png,image/webp" class="hidden" aria-label="Enviar imagem de mapa para separar área, ruas, rodovia e rio" />' +
+    '<span class="file-pick"><label class="btn btn-primary" for="imp-card-file">⬆ Cartão pronto: separar elementos</label>' +
+    '<input type="file" id="imp-card-file" accept="image/*" aria-label="Enviar imagem de cartão pronto para separar os elementos" /></span>' +
+    '<span class="file-pick"><label class="btn btn-accent-outline" for="imp-map-file">⬆ Mapa: separar área, ruas, rodovia e rio</label>' +
+    '<input type="file" id="imp-map-file" accept="image/*" aria-label="Enviar imagem de mapa para separar área, ruas, rodovia e rio" /></span>' +
     "</div>" +
     '<div id="imp-status"></div>' +
     "</section>" +
@@ -2570,7 +2611,7 @@ function renderLibrary() {
     '<details class="panel" style="margin-top:2rem"><summary>Como usar — passo a passo</summary>' +
     '<ol class="steps small">' +
     "<li>Toque em um cartão para abrir o editor, ou crie um novo com a localidade e o número do território.</li>" +
-    "<li>Suba o print do Google Maps com a área demarcada (painel <strong>Print do Maps em 3 etapas</strong> ou " +
+    "<li>Suba o print do Google Maps com a área demarcada pelo botão <strong>Importar imagem do mapa</strong> (painel <strong>Print do Maps em 3 etapas</strong>, visível em todas as etapas, ou " +
     "<strong>Imagem de referência</strong>). Ele entra <strong>como importado, sem limpeza automática</strong>, já aceitável para usar: " +
     "toque em <strong>Usar como está / ir para a Etapa 2</strong> para seguir com a imagem original, ou em " +
     "<strong>Aplicar Etapa 1 (limpeza)</strong> para deixar no mapa <strong>somente o desenho visual e as cores</strong> — vias, quarteirões, verde e rios — " +
@@ -2631,14 +2672,17 @@ function renderLibrary() {
     renderEditor(card.id);
   });
 
-  [["#imp-card-btn", "#imp-card-file", "card"], ["#imp-map-btn", "#imp-map-file", "map"]].forEach(function (cfg) {
-    var btn = $(cfg[0]), fileInput = $(cfg[1]);
-    if (!btn || !fileInput) return;
-    btn.addEventListener("click", function () { fileInput.click(); });
+  [["#imp-card-file", "card"], ["#imp-map-file", "map"]].forEach(function (cfg) {
+    var fileInput = $(cfg[0]);
+    if (!fileInput) return;
     fileInput.addEventListener("change", function () {
       var file = fileInput.files && fileInput.files[0];
       fileInput.value = "";
-      if (file) impStartImport(file, cfg[2]);
+      if (file) impStartImport(file, cfg[1]);
+    });
+    fileInput.addEventListener("cancel", function () {
+      var status = $("#imp-status");
+      if (status) status.innerHTML = '<p role="status" class="notice">Nenhuma imagem escolhida. Toque de novo no botão para importar.</p>';
     });
   });
 
@@ -2652,7 +2696,6 @@ function renderLibrary() {
   if (dirtyBtn) dirtyBtn.addEventListener("click", doExport);
 
   var importFile = $("#import-file");
-  $("#import-btn").addEventListener("click", function () { importFile.click(); });
   importFile.addEventListener("change", function () {
     var file = importFile.files && importFile.files[0];
     importFile.value = "";
@@ -3045,7 +3088,7 @@ function updateLoupe() {
 function scheduleEditorSave() {
   if (!E) return;
   var json = JSON.stringify(E.data);
-  if (json === E.lastSavedJson) return;
+  if (json === E.lastSavedJson && !E.cardImageDirty) return;
   if (!E.data.locality.trim()) {
     E.saveState = "error"; E.fieldError = "Informe a localidade para salvar o cartão.";
     updateEditorChrome(); return;
@@ -3064,14 +3107,18 @@ function flushEditorSave() {
   if (!E) return;
   clearTimeout(E.saveTimer);
   if (!E.data.locality.trim() || !E.data.number.trim()) return;
-  /* Sem alteração de verdade, não marca como "não exportado" nem reordena. */
-  if (JSON.stringify(E.data) === E.lastSavedJson) { E.saveState = "saved"; updateEditorChrome(); return; }
+  /* Sem alteração de verdade, não marca como "não exportado" nem reordena.
+     Troca/remoção de imagem muda campos do cartão fora de E.data:
+     cardImageDirty força salvar mesmo com o desenho igual (senão a
+     imagem importada sumia ao reabrir — "nenhuma ação"). */
+  if (JSON.stringify(E.data) === E.lastSavedJson && !E.cardImageDirty) { E.saveState = "saved"; updateEditorChrome(); return; }
   E.card.locality = E.data.locality.trim();
   E.card.number = E.data.number.trim();
   E.card.data = clone(E.data);
   E.card.updatedAt = new Date().toISOString();
   if (saveLibrary(true)) {
     E.lastSavedJson = JSON.stringify(E.data);
+    E.cardImageDirty = false;
     E.saveState = "saved";
   } else {
     E.saveState = "error";
@@ -6842,6 +6889,10 @@ function setWorkflowStage(stage, extra) {
      normalização de cores aqui apagava as vias finas (Terr. 1). */
   if (stage === 4) promoteFinalMap(next);
   commitData(next);
+  /* Salva já, sem esperar o agrupamento de edições: concluir e
+     fechar o aplicativo em seguida não pode perder a etapa nem a
+     imagem importada. */
+  flushEditorSave();
   renderWorkflow(); updateSvg();
 }
 
@@ -7398,6 +7449,16 @@ function renderWorkflow() {
       (stage > n ? "✓" : n) + "</span>" + esc(name) + "</li>";
   });
   html += "</ol>";
+  /* Importar/trocar a imagem fica visível em TODAS as etapas (antes
+     só existia na etapa inicial e escondido no painel fechado de
+     referência: depois de concluir, a opção sumia). O input fica
+     tocável por cima do botão, abrindo o seletor nativamente. */
+  html += '<div class="row" style="margin-top:0.75rem">' +
+    '<span class="file-pick"><label class="btn btn-primary btn-big" for="wf-file">' +
+    (hasRef ? "⬆ Trocar imagem (importar outra)" : "⬆ Importar imagem do mapa") + "</label>" +
+    '<input type="file" id="wf-file" accept="image/*" aria-label="Importar imagem do mapa" /></span>' +
+    '<span class="tiny dim">Entra como está, sem limpeza automática; a Etapa 1 só roda se você clicar em aplicar.</span></div>' +
+    '<div id="wf-import-status"></div>';
 
   if (stage === 0) {
     html += '<p class="small dim" style="margin:0.6rem 0 0">Ao adicionar o print do Google Maps, ele entra <strong>como importado, sem limpeza automática</strong> — ' +
@@ -7406,11 +7467,10 @@ function renderWorkflow() {
       "pincel apagar e aprovação; ou <strong>Usar como está</strong> segue direto para a <strong>Etapa 2</strong> com a imagem original. " +
       "Na Etapa 2 você adiciona, move, renomeia e remove os seus pontos de referência — e, se já estiver bom, conclui ali mesmo, " +
       "<strong>sem estilizar</strong>, nas cores originais. A <strong>Etapa 3</strong> é opcional, só para quem quiser mudar as cores, com prévia antes de aplicar.</p>" +
-      '<input type="file" id="wf-file" accept="image/jpeg,image/png,image/webp" class="hidden" aria-label="Enviar print do Google Maps" />' +
-      '<div class="row" style="margin-top:0.6rem">' +
-      '<button type="button" class="btn btn-primary" id="wf-upload">Enviar print do Maps</button>' +
-      (hasRef ? '<button type="button" class="btn btn-accent-outline" id="wf-clean-current">Ver o print atual e escolher (Etapa 1)</button>' : "") +
-      "</div>";
+      (hasRef
+        ? '<div class="row" style="margin-top:0.6rem">' +
+          '<button type="button" class="btn btn-accent-outline" id="wf-clean-current">Ver o print atual e escolher (Etapa 1)</button></div>'
+        : "");
   } else if (stage === 1) {
     var mode = wf.mode === "original" ? "original" : "clean";
     var original = E.card.referenceOriginalDataUrl || E.card.referenceDataUrl;
@@ -7669,13 +7729,15 @@ function renderWorkflow() {
   box.innerHTML = html;
 
   var wfFile = $("#wf-file");
-  var wfUpload = $("#wf-upload");
-  if (wfUpload && wfFile) {
-    wfUpload.addEventListener("click", function () { wfFile.click(); });
+  if (wfFile) {
     wfFile.addEventListener("change", function () {
       var file = wfFile.files && wfFile.files[0];
       wfFile.value = "";
       if (file) uploadReference(file);
+      else setImportStatus("Nenhuma imagem escolhida. Toque em Importar imagem do mapa para tentar de novo.", true);
+    });
+    wfFile.addEventListener("cancel", function () {
+      setImportStatus("Nenhuma imagem escolhida. Toque em Importar imagem do mapa para tentar de novo.", false);
     });
   }
   var cleanCurrent = $("#wf-clean-current");
@@ -7873,7 +7935,9 @@ function renderWorkflow() {
     next.workflow.approvedClean = false;
     next.showRefs = true;
     E.card.referenceDataUrl = E.card.referenceOriginalDataUrl || E.card.referenceDataUrl;
+    E.cardImageDirty = true;
     commitData(next);
+    flushEditorSave();
     renderWorkflow();
     E.tool = "ref"; E.draft = [];
     E.notice = "Imagem usada como está, sem limpeza. Etapa 2: adicione os pontos de referência tocando no mapa.";
@@ -8127,11 +8191,11 @@ function renderRefPanel() {
       : isMapImage
       ? '<p class="small dim" style="margin:0">Este cartão já vem com o mapa pronto como imagem final: ele fica na proporção original da imagem, sem esticar, e aparece igual no editor, na prévia da biblioteca, na imagem baixada e na folha A4, com os pontos de referência e nomes de vias por cima. Trocar a imagem mantém o mapa como imagem final, exatamente como enviada e na proporção original, sem mudar cor nenhuma; remover apaga o mapa do cartão.</p>'
       : '<p class="small dim" style="margin:0">Suba o print do Google Maps com a área demarcada. Ele entra como importado, sem limpeza automática: você escolhe aplicar a Etapa 1 (limpeza) ou usar como está e seguir para a Etapa 2. A imagem fica por baixo para você desenhar por cima e não sai na impressão nem na imagem baixada.</p>') +
-    '<input type="file" id="ref-file" accept="image/jpeg,image/png,image/webp" class="hidden" aria-label="Enviar imagem de referência" />' +
-    '<div class="row"><button type="button" class="btn btn-primary" id="ref-upload">' +
-    (hasRef ? "Trocar imagem" : "Enviar print do mapa") + "</button>" +
+    '<div class="row"><span class="file-pick"><label class="btn btn-primary" for="ref-file">' +
+    (hasRef ? "⬆ Trocar imagem (importar outra)" : "⬆ Importar imagem do mapa") + "</label>" +
+    '<input type="file" id="ref-file" accept="image/*" aria-label="Importar imagem do mapa" /></span>' +
     (hasRef ? '<button type="button" class="btn btn-danger" id="ref-remove">Remover referência</button>' : "") +
-    "</div>";
+    '</div><div id="ref-import-status"></div>';
   if (hasRef && E.data.ref) {
     html += '<div class="grid-3">' +
       '<label class="check-row"><input type="checkbox" id="ref-visible" aria-label="Mostrar imagem de referência"' +
@@ -8145,12 +8209,17 @@ function renderRefPanel() {
   $("#ref-panel-box").innerHTML = html;
 
   var fileInput = $("#ref-file");
-  $("#ref-upload").addEventListener("click", function () { fileInput.click(); });
-  fileInput.addEventListener("change", function () {
-    var file = fileInput.files && fileInput.files[0];
-    fileInput.value = "";
-    if (file) uploadReference(file);
-  });
+  if (fileInput) {
+    fileInput.addEventListener("change", function () {
+      var file = fileInput.files && fileInput.files[0];
+      fileInput.value = "";
+      if (file) uploadReference(file);
+      else setImportStatus("Nenhuma imagem escolhida. Toque em Importar imagem do mapa para tentar de novo.", true);
+    });
+    fileInput.addEventListener("cancel", function () {
+      setImportStatus("Nenhuma imagem escolhida. Toque em Importar imagem do mapa para tentar de novo.", false);
+    });
+  }
   var remove = $("#ref-remove");
   if (remove) remove.addEventListener("click", function () {
     E.card.referenceDataUrl = null;
@@ -8170,6 +8239,7 @@ function renderRefPanel() {
       ? { stage: 0, intensity: 65, mode: "original", frades8OriginalV3: true }
       : E.card.seedKey === "terr-7"
         ? { stage: 0, intensity: 65, mode: "original", terr7WolfV1: true } : null;
+    E.cardImageDirty = true;
     commitData(next);
     flushEditorSave();
     renderWorkflow(); renderRefPanel(); updateSvg();
@@ -8197,15 +8267,50 @@ function renderRefPanel() {
   });
 }
 
+/* Retorno visível da importação, junto do botão e no aviso do
+   editor: importar nunca fica em silêncio. */
+function setImportStatus(message, isWarn) {
+  if (E) { E.notice = message; updateEditorChrome(); }
+  ["#wf-import-status", "#ref-import-status"].forEach(function (sel) {
+    var box = $(sel);
+    if (box) box.innerHTML = '<p role="' + (isWarn ? "alert" : "status") +
+      '" class="notice' + (isWarn ? " notice-warn" : "") + '">' + esc(message) + "</p>";
+  });
+}
 function uploadReference(file) {
-  var url = URL.createObjectURL(file);
+  if (!E || !file) {
+    setImportStatus("Nenhuma imagem escolhida. Toque em Importar imagem do mapa para tentar de novo.", true);
+    return;
+  }
+  setImportStatus("Recebendo a imagem “" + (file.name || "escolhida") + "”…", false);
+  var url;
+  try { url = URL.createObjectURL(file); }
+  catch (e) {
+    setImportStatus("Não foi possível abrir essa imagem neste navegador. Tente uma captura de tela em JPG ou PNG.", true);
+    return;
+  }
   var img = new Image();
   img.onload = function () {
     var naturalW = img.naturalWidth || 3, naturalH = img.naturalHeight || 4;
+    function encodeSmaller(maxSide, quality) {
+      try {
+        var scale = Math.min(1, maxSide / Math.max(naturalW, naturalH));
+        var canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(naturalW * scale));
+        canvas.height = Math.max(1, Math.round(naturalH * scale));
+        var ctx = canvas.getContext("2d");
+        if (!ctx) return null;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL("image/jpeg", quality);
+      } catch (e) { return null; }
+    }
     function finish(dataUrl, imgW, imgH) {
       if (!dataUrl) {
-        E.notice = "Não foi possível usar essa imagem. Use JPG, PNG ou WebP.";
-        updateEditorChrome();
+        setImportStatus("Não foi possível usar essa imagem. Use JPG, PNG ou WebP (ou uma captura de tela) e tente de novo.", true);
         return;
       }
       E.card.referenceDataUrl = dataUrl;
@@ -8239,13 +8344,40 @@ function uploadReference(file) {
       if (E.card.seedKey === "terr-8") next.workflow.frades8OriginalV3 = true;
       if (E.card.seedKey === "terr-7") next.workflow.terr7WolfV1 = true;
       if (E.card.seedKey === "terr-1") next.workflow.terr1SaoMarcosV1 = true;
+      E.cardImageDirty = true;
       commitData(next);
       flushEditorSave();
-      if (storageError) E.notice = storageError;
-      else if (replacingFinalMap) E.notice = "Imagem importada como mapa final do cartão, exatamente como enviada, na proporção original e sem esticar: ela aparece na biblioteca, no PNG e na folha A4. A Etapa 1 (limpeza) continua opcional, só ao clicar em aplicar.";
-      else E.notice = "Imagem importada como está, sem limpeza automática. Aplique a Etapa 1 (limpeza) só se quiser, ou use como está e siga para a Etapa 2.";
+      var reducedNote = "";
+      if (storageError) {
+        /* Sem espaço para guardar os bytes originais: em vez de a
+           importação "não fazer nada", guarda uma cópia menor de
+           alta qualidade (mesma proporção, vias finas preservadas
+           na resolução do cartão) e avisa claramente. */
+        var smaller = encodeSmaller(2400, 0.92);
+        if (!smaller || smaller.length >= dataUrl.length) smaller = encodeSmaller(1800, 0.88);
+        if (smaller && smaller.length < dataUrl.length) {
+          E.card.referenceDataUrl = smaller;
+          E.card.referenceOriginalDataUrl = smaller;
+          E.cardImageDirty = true;
+          if (saveLibrary(true)) {
+            E.cardImageDirty = false;
+            E.lastSavedJson = JSON.stringify(E.data);
+            E.saveState = "saved";
+            reducedNote = " Atenção: o navegador estava sem espaço para guardar o arquivo original, então foi salva uma cópia menor de alta qualidade, na mesma proporção. Para voltar a guardar originais, exporte a biblioteca e remova imagens grandes de cartões antigos.";
+          }
+        }
+      }
       E.tool = "reference";
-      renderWorkflow(); renderTools(); renderRefPanel(); updateEditorChrome(); updateSvg();
+      renderWorkflow(); renderTools(); renderRefPanel(); updateSvg();
+      if (storageError) {
+        setImportStatus("A imagem entrou e está no cartão agora, mas o navegador está sem espaço para salvá-la neste aparelho: se fechar, ela pode não ficar. Exporte a biblioteca (JSON) como cópia de segurança, remova imagens de referência grandes de cartões antigos e importe esta imagem de novo.", true);
+      } else if (replacingFinalMap) {
+        setImportStatus("Imagem importada como mapa final do cartão, exatamente como enviada, na proporção original e sem esticar: ela aparece na biblioteca, no PNG e na folha A4. A Etapa 1 (limpeza) continua opcional, só ao clicar em aplicar." + reducedNote, Boolean(reducedNote));
+      } else {
+        setImportStatus("Imagem importada como está, sem limpeza automática. Aplique a Etapa 1 (limpeza) só se quiser, ou use como está e siga para a Etapa 2." + reducedNote, Boolean(reducedNote));
+      }
+      var wfBox = $("#workflow-box");
+      if (wfBox) wfBox.scrollIntoView({ behavior: "smooth", block: "start" });
     }
     /* A imagem entra EXATAMENTE como enviada: os bytes originais do
        arquivo são guardados sem recomprimir e sem reduzir, para a
@@ -8260,33 +8392,20 @@ function uploadReference(file) {
         finish(String(reader.result || ""), naturalW, naturalH);
       };
       reader.onerror = function () {
+        var fallback = encodeSmaller(3000, 0.97);
         URL.revokeObjectURL(url);
-        finish(null, naturalW, naturalH);
+        finish(fallback, naturalW, naturalH);
       };
-      reader.readAsDataURL(file);
-      return;
+      try { reader.readAsDataURL(file); return; }
+      catch (e) { /* cai para o canvas abaixo */ }
     }
-    var maxSide = 3000;
-    var scale = Math.min(1, maxSide / Math.max(naturalW, naturalH));
-    var canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(naturalW * scale));
-    canvas.height = Math.max(1, Math.round(naturalH * scale));
-    var ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    var dataUrl = encodeSmaller(3000, 0.97);
     URL.revokeObjectURL(url);
-    var dataUrl;
-    try { dataUrl = canvas.toDataURL("image/jpeg", 0.97); }
-    catch (e) { dataUrl = null; }
-    finish(dataUrl, canvas.width, canvas.height);
+    finish(dataUrl, naturalW, naturalH);
   };
   img.onerror = function () {
     URL.revokeObjectURL(url);
-    E.notice = "Não foi possível enviar a imagem. Use JPG, PNG ou WebP.";
-    updateEditorChrome();
+    setImportStatus("Não foi possível abrir essa imagem neste navegador (formato não aceito, como HEIC). Use JPG, PNG ou WebP — ou faça uma captura de tela da imagem e importe a captura.", true);
   };
   img.src = url;
 }
