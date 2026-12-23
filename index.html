@@ -199,6 +199,11 @@
       .library-source-name { font-weight: 700; }
       .restore-item-backup { background: var(--warn-soft); border-color: var(--warn); }
       .backup-badge { display: inline-block; margin-top: 0.25rem; border: 1px solid var(--warn); border-radius: 999px; background: var(--surface); color: var(--warn); padding: 0.1rem 0.5rem; font-size: 0.72rem; font-weight: 700; }
+      .library-preview-list { list-style: none; margin: 0.75rem 0 0; padding: 0; display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+      .library-preview-item { border: 1px solid var(--border); border-radius: 0.75rem; background: var(--surface); padding: 0.6rem; min-width: 0; }
+      .library-preview-thumb { overflow: hidden; border-radius: 0.5rem; outline: 1px solid var(--border); background: #fff; }
+      .library-preview-thumb svg { display: block; width: 100%; height: auto; }
+      .library-preview-meta { margin-top: 0.5rem; overflow-wrap: anywhere; }
       @media print { body { background: #fff; } }
     </style>
   </head>
@@ -3429,11 +3434,14 @@ function drivePanelHtml() {
     '<div class="row" style="margin-top:0.75rem">' +
     '<button type="button" class="btn btn-primary" id="drive-save-library">Salvar biblioteca no Drive (JSON)</button>' +
     '<button type="button" class="btn btn-accent-outline" id="drive-restore-library">⬆ Restaurar biblioteca do Drive</button>' +
+    '<button type="button" class="btn btn-accent-outline" id="drive-manage-libraries">Gerenciar bibliotecas</button>' +
     "</div>" +
     '<p class="small dim" style="margin:0.75rem 0 0">Se a biblioteca deste aparelho danificar ou sumir, ' +
     "<strong>Restaurar biblioteca do Drive</strong> lista as bibliotecas salvas na pasta Bibliotecas para você " +
     "<strong>escolher qual carregar</strong> e, dentro dela, <strong>quais cartões restaurar</strong> (um, vários ou todos). " +
-    "Na mesma lista, <strong>Excluir</strong> manda uma biblioteca desnecessária para a <strong>lixeira do Drive</strong> " +
+    "Se não quiser restaurar nem salvar nada, <strong>Gerenciar bibliotecas</strong> abre a mesma lista só para " +
+    "<strong>visualizar o conteúdo</strong> de cada biblioteca (cartões e miniaturas, sem carregar nada) e decidir se ela deve ser excluída. " +
+    "Na lista e na visualização, <strong>Excluir</strong> manda uma biblioteca desnecessária para a <strong>lixeira do Drive</strong> " +
     "(recuperável por 30 dias), sem apagar os cartões abertos neste aparelho. " +
     "Antes de substituir qualquer cartão, a biblioteca atual deste aparelho é guardada no Drive como um arquivo novo " +
     "com nome de cópia anterior: <strong>biblioteca-sequência-territorios-dia-mês-ano-backup-antes-restaurar.json</strong> " +
@@ -3488,6 +3496,7 @@ function wireDrivePanel() {
   }
   if (saveBtn) saveBtn.addEventListener("click", attemptSaveLibrary);
   var restoreBtn = $("#drive-restore-library");
+  var manageBtn = $("#drive-manage-libraries");
   function formatLibraryFileMeta(file) {
     var parts = [];
     if (file.modificadoEm) {
@@ -3501,23 +3510,26 @@ function wireDrivePanel() {
     }
     return parts.join(" · ");
   }
+  function showRestoreConfirmation(result, onCancel) {
+    showStatus('<p role="status" class="notice">Biblioteca baixada do Drive ✓ <strong>' +
+      esc(result.nome) + "</strong> com " + result.cards.length +
+      (result.cards.length === 1 ? " cartão" : " cartões") +
+      ". Marque os cartões que quer restaurar — nada foi alterado ainda.</p>");
+    showImportConfirmation(result.cards, {
+      container: $("#drive-restore-confirm"),
+      source: "drive",
+      filename: result.nome,
+      backupBeforeReplace: true,
+      onCancel: onCancel || function () {
+        showStatus('<p role="status" class="notice">Restauração cancelada; a biblioteca atual deste aparelho não foi alterada.</p>');
+      }
+    });
+  }
   function loadChosenLibrary(nome) {
     showStatus('<p role="status" class="notice">Baixando <strong>' + esc(nome) +
       "</strong> da pasta Bibliotecas…</p>");
     return downloadLibraryFromDrive(nome).then(function (result) {
-      showStatus('<p role="status" class="notice">Biblioteca baixada do Drive ✓ <strong>' +
-        esc(result.nome) + "</strong> com " + result.cards.length +
-        (result.cards.length === 1 ? " cartão" : " cartões") +
-        ". Marque os cartões que quer restaurar — nada foi alterado ainda.</p>");
-      showImportConfirmation(result.cards, {
-        container: $("#drive-restore-confirm"),
-        source: "drive",
-        filename: result.nome,
-        backupBeforeReplace: true,
-        onCancel: function () {
-          showStatus('<p role="status" class="notice">Restauração cancelada; a biblioteca atual deste aparelho não foi alterada.</p>');
-        }
-      });
+      showRestoreConfirmation(result);
     }).catch(function (err) {
       showStatus(driveErrorHtml(err));
       if (err && (err.codeMissing || err.codeRejected)) {
@@ -3525,11 +3537,122 @@ function wireDrivePanel() {
       }
     });
   }
-  /* Restaurar/excluir: primeiro LISTA as bibliotecas da pasta
-     Bibliotecas (nome, data e tamanho, com busca) para a pessoa
-     escolher qual carregar — inclusive as antigas de nome único —
-     ou excluir uma desnecessária (vai para a lixeira do Drive). */
-  function showLibraryPicker(files, noticeHtml) {
+  /* Visualizar (gerenciar): baixa a biblioteca pela ponte e mostra o
+     conteúdo SEM carregar nada — a biblioteca atual deste aparelho e
+     a faixa "Biblioteca atual" não são tocadas. Só depois de ver é
+     que a pessoa decide: voltar à lista, carregar/restaurar pelo
+     fluxo de sempre ou excluir (com a confirmação de sempre). */
+  function previewLibrary(file, files, mode) {
+    showStatus('<p role="status" class="notice">Baixando <strong>' + esc(file.nome) +
+      "</strong> só para visualizar — nada será carregado…</p>");
+    return downloadLibraryFromDrive(file.nome).then(function (result) {
+      showStatus('<p role="status" class="notice">Visualizando <strong>' + esc(result.nome) +
+        "</strong> (" + result.cards.length +
+        (result.cards.length === 1 ? " cartão" : " cartões") +
+        "). É só visualização: a biblioteca atual deste aparelho não foi alterada.</p>");
+      showLibraryPreview(file, files, result, mode);
+    }).catch(function (err) {
+      showStatus(driveErrorHtml(err));
+      if (err && (err.codeMissing || err.codeRejected)) {
+        requestDriveCode(function () { previewLibrary(file, files, mode); },
+          "visualizar a biblioteca");
+      }
+    });
+  }
+  function showLibraryPreview(file, files, result, mode) {
+    var box = $("#drive-restore-confirm");
+    if (!box) return;
+    var meta = formatLibraryFileMeta(file);
+    var backup = isBackupLibraryFilename(file.nome);
+    var current = isCurrentDriveLibraryFile(file.nome);
+    var ordered = sortCardsList(result.cards);
+    var actionsHtml =
+      '<div class="row" style="margin-top:0.75rem">' +
+      '<button type="button" class="btn btn-outline" data-preview-back>← Voltar à lista</button>' +
+      '<button type="button" class="btn btn-primary" data-preview-load ' +
+      'aria-label="Carregar e restaurar a biblioteca ' + esc(file.nome) + '">Carregar/restaurar esta biblioteca</button>' +
+      '<button type="button" class="btn btn-danger" data-preview-delete ' +
+      'aria-label="Excluir a biblioteca ' + esc(file.nome) + ' do Drive">Excluir esta biblioteca</button>' +
+      '<button type="button" class="btn btn-outline" data-preview-close>Fechar sem alterar</button>' +
+      "</div>";
+    box.innerHTML =
+      '<div class="dirty-banner" role="group" aria-label="Visualização da biblioteca ' +
+      esc(file.nome) + '">' +
+      "<strong>Visualizando biblioteca</strong>" +
+      '<p style="margin:0.6rem 0 0"><strong>' + esc(file.nome) + "</strong>" +
+      (meta ? '<br /><span class="tiny dim">' + esc(meta) + "</span>" : "") +
+      (current
+        ? '<br /><span class="tiny"><strong>É a biblioteca atualmente aberta neste aparelho.</strong></span>'
+        : "") +
+      (backup
+        ? '<br /><span class="backup-badge">⚠ Cópia de antes de restaurar</span> ' +
+          '<span class="tiny dim">biblioteca anterior guardada automaticamente — pode estar danificada</span>'
+        : "") + "</p>" +
+      '<p class="small" style="margin:0.6rem 0 0"><strong>' + ordered.length +
+      (ordered.length === 1 ? " cartão" : " cartões") + "</strong>, em ordem de número. " +
+      "Isto é <strong>só visualização</strong>: nada foi carregado, restaurado ou salvo, e a biblioteca " +
+      "atual deste aparelho (e a faixa antes de <strong>Meus cartões</strong>) continua como estava. " +
+      "Depois de conferir, volte à lista, carregue/restaure ou exclua esta biblioteca.</p>" +
+      actionsHtml +
+      '<ul class="library-preview-list">' +
+      ordered.map(function (card) {
+        var hasMap = Boolean(card.data && card.data.ref && card.data.ref.mapImage &&
+          card.referenceDataUrl);
+        return '<li class="library-preview-item">' +
+          '<div class="library-preview-thumb">' +
+          cardSvg(normalizeData(card.data, card.locality, card.number),
+            { referenceUrl: card.referenceDataUrl, decorative: true }) +
+          "</div>" +
+          '<div class="library-preview-meta"><strong>Terr. ' + esc(card.number || "—") +
+          "</strong> — " + esc(card.locality || "(sem localidade)") +
+          '<br /><span class="tiny dim">' +
+          (hasMap ? "com imagem de mapa" : "sem imagem de mapa (desenho do cartão)") +
+          "</span></div></li>";
+      }).join("") +
+      "</ul>" +
+      actionsHtml +
+      "</div>";
+    $all("[data-preview-back]", box).forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        showLibraryPicker(files, null, mode);
+        showStatus('<p role="status" class="notice">Voltou à lista de bibliotecas; nada foi alterado.</p>');
+      });
+    });
+    $all("[data-preview-close]", box).forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        box.innerHTML = "";
+        showStatus('<p role="status" class="notice">Visualização fechada; nada foi carregado, ' +
+          "salvo ou excluído, e a biblioteca atual deste aparelho não foi alterada.</p>");
+      });
+    });
+    $all("[data-preview-load]", box).forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        /* Reaproveita o conteúdo já baixado e o fluxo de restauração
+           com múltipla escolha; cancelar volta para esta visualização. */
+        showRestoreConfirmation(result, function () {
+          showLibraryPreview(file, files, result, mode);
+          showStatus('<p role="status" class="notice">Restauração cancelada; você voltou à ' +
+            "visualização e a biblioteca atual deste aparelho não foi alterada.</p>");
+        });
+      });
+    });
+    $all("[data-preview-delete]", box).forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        showDeleteLibraryConfirmation(file, files, { mode: mode, previewResult: result });
+      });
+    });
+    box.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  /* Restaurar/gerenciar: primeiro LISTA as bibliotecas da pasta
+     Bibliotecas (nome, data e tamanho, com busca, selo de cópia de
+     antes de restaurar e marca da biblioteca atualmente aberta).
+     No modo "restore" a pessoa escolhe qual carregar; no modo
+     "manage" (Gerenciar bibliotecas) ela só visualiza o conteúdo
+     para decidir — sem restaurar nem salvar — e pode excluir uma
+     desnecessária (vai para a lixeira do Drive) ou, se quiser,
+     carregar/restaurar pelo fluxo de sempre. Fechar não muda nada. */
+  function showLibraryPicker(files, noticeHtml, mode) {
+    var managing = mode === "manage";
     var box = $("#drive-restore-confirm");
     if (!box) return;
     var notice = noticeHtml
@@ -3539,16 +3662,27 @@ function wireDrivePanel() {
       box.innerHTML = '<div class="dirty-banner" role="group" aria-label="Nenhuma biblioteca no Drive">' +
         notice +
         "<strong>Nenhuma biblioteca encontrada</strong> na pasta Bibliotecas do Drive. " +
-        "Salve uma com <strong>Salvar biblioteca no Drive (JSON)</strong> e ela aparece aqui para restaurar depois." +
+        "Salve uma com <strong>Salvar biblioteca no Drive (JSON)</strong> e ela aparece aqui para " +
+        (managing ? "gerenciar" : "restaurar") + " depois." +
         '<div class="row" style="margin-top:0.6rem">' +
         '<button type="button" class="btn btn-outline" data-picker-cancel>Fechar</button></div></div>';
     } else {
       box.innerHTML =
-        '<div class="dirty-banner" role="group" aria-label="Escolher biblioteca do Drive para restaurar ou excluir">' +
+        '<div class="dirty-banner" role="group" aria-label="' +
+        (managing
+          ? "Gerenciar bibliotecas do Drive: visualizar, carregar ou excluir"
+          : "Escolher biblioteca do Drive para visualizar, restaurar ou excluir") + '">' +
         notice +
-        "<strong>Qual biblioteca você quer carregar?</strong> " +
+        (managing
+          ? "<strong>Gerenciar bibliotecas</strong> — "
+          : "<strong>Qual biblioteca você quer carregar?</strong> ") +
         files.length + (files.length === 1 ? " arquivo" : " arquivos") +
         " na pasta Bibliotecas, do mais recente para o mais antigo. " +
+        (managing
+          ? "Toque em <strong>Visualizar</strong> para ver os cartões de uma biblioteca " +
+            "<strong>sem carregar nada</strong> e decidir se ela deve ficar. "
+          : "Toque em <strong>Visualizar</strong> para conferir o conteúdo antes, ou em " +
+            "<strong>Carregar</strong> para restaurar. ") +
         "Para eliminar uma desnecessária, toque em <strong>Excluir</strong> nela — " +
         "ela vai para a lixeira do Drive (recuperável por 30 dias):" +
         '<label class="field" style="margin-top:0.6rem">Buscar biblioteca' +
@@ -3573,8 +3707,14 @@ function wireDrivePanel() {
               : "") +
             (meta ? '<br /><span class="tiny dim">' + esc(meta) + "</span>" : "") + "</span>" +
             '<span class="restore-actions">' +
-            '<button type="button" class="btn btn-primary" data-picker-load="' + i +
-            '" aria-label="Carregar a biblioteca ' + esc(file.nome) + '">Carregar</button>' +
+            '<button type="button" class="btn ' + (managing ? "btn-primary" : "btn-accent-outline") +
+            '" data-picker-preview="' + i +
+            '" aria-label="Visualizar o conteúdo da biblioteca ' + esc(file.nome) +
+            ' sem carregar nada">Visualizar</button>' +
+            '<button type="button" class="btn ' + (managing ? "btn-accent-outline" : "btn-primary") +
+            '" data-picker-load="' + i +
+            '" aria-label="Carregar e restaurar a biblioteca ' + esc(file.nome) + '">' +
+            (managing ? "Carregar/restaurar" : "Carregar") + "</button>" +
             '<button type="button" class="btn btn-danger" data-picker-delete="' + i +
             '" aria-label="Excluir a biblioteca ' + esc(file.nome) + ' do Drive">Excluir</button>' +
             "</span></li>";
@@ -3583,7 +3723,7 @@ function wireDrivePanel() {
         '<p class="small hidden" data-picker-empty style="margin:0.6rem 0 0">Nenhuma biblioteca com esse nome/data.</p>' +
         '<div class="row" style="margin-top:0.6rem">' +
         '<button type="button" class="btn btn-outline" data-picker-cancel>' +
-        (noticeHtml ? "Fechar" : "Cancelar") + "</button></div>" +
+        (managing || noticeHtml ? "Fechar" : "Cancelar") + "</button></div>" +
         "</div>";
       var search = box.querySelector("[data-picker-search]");
       if (search) search.addEventListener("input", function () {
@@ -3597,19 +3737,32 @@ function wireDrivePanel() {
         var empty = box.querySelector("[data-picker-empty]");
         if (empty) empty.classList.toggle("hidden", visible > 0);
       });
+      function setPickerBusy(busy) {
+        $all("[data-picker-preview], [data-picker-load], [data-picker-delete]", box)
+          .forEach(function (other) { other.disabled = busy; });
+      }
+      $all("[data-picker-preview]", box).forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var file = files[Number(btn.getAttribute("data-picker-preview"))];
+          if (!file || btn.disabled) return;
+          setPickerBusy(true);
+          btn.textContent = "Baixando…";
+          previewLibrary(file, files, mode).then(function () {
+            setPickerBusy(false);
+            btn.textContent = "Visualizar";
+          });
+        });
+      });
       $all("[data-picker-load]", box).forEach(function (btn) {
         btn.addEventListener("click", function () {
           var file = files[Number(btn.getAttribute("data-picker-load"))];
           if (!file || btn.disabled) return;
-          $all("[data-picker-load], [data-picker-delete]", box).forEach(function (other) {
-            other.disabled = true;
-          });
+          var label = btn.textContent;
+          setPickerBusy(true);
           btn.textContent = "Baixando…";
           loadChosenLibrary(file.nome).then(function () {
-            $all("[data-picker-load], [data-picker-delete]", box).forEach(function (other) {
-              other.disabled = false;
-            });
-            btn.textContent = "Carregar";
+            setPickerBusy(false);
+            btn.textContent = label;
           });
         });
       });
@@ -3617,7 +3770,7 @@ function wireDrivePanel() {
         btn.addEventListener("click", function () {
           var file = files[Number(btn.getAttribute("data-picker-delete"))];
           if (!file || btn.disabled) return;
-          showDeleteLibraryConfirmation(file, files);
+          showDeleteLibraryConfirmation(file, files, { mode: mode });
         });
       });
     }
@@ -3625,9 +3778,11 @@ function wireDrivePanel() {
     if (cancel) cancel.addEventListener("click", function () {
       box.innerHTML = "";
       showStatus('<p role="status" class="notice">' +
-        (noticeHtml
-          ? "Lista fechada; a biblioteca atual deste aparelho não foi alterada."
-          : "Restauração cancelada; a biblioteca atual deste aparelho não foi alterada.") +
+        (managing
+          ? "Gerenciamento fechado; nada foi restaurado, salvo ou excluído, e a biblioteca atual deste aparelho não foi alterada."
+          : noticeHtml
+            ? "Lista fechada; a biblioteca atual deste aparelho não foi alterada."
+            : "Restauração cancelada; a biblioteca atual deste aparelho não foi alterada.") +
         "</p>");
     });
     box.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -3638,7 +3793,8 @@ function wireDrivePanel() {
      apagados. Só exclui depois do toque em "Excluir mesmo" e só
      dá sucesso com a confirmação da ponte; em seguida relista a
      pasta para a lista já vir sem o arquivo excluído. */
-  function showDeleteLibraryConfirmation(file, files) {
+  function showDeleteLibraryConfirmation(file, files, opts) {
+    opts = opts || {};
     var box = $("#drive-restore-confirm");
     if (!box || !file) return;
     var meta = formatLibraryFileMeta(file);
@@ -3671,7 +3827,10 @@ function wireDrivePanel() {
     var confirmBtn = box.querySelector("[data-delete-confirm]");
     var cancelBtn = box.querySelector("[data-delete-cancel]");
     if (cancelBtn) cancelBtn.addEventListener("click", function () {
-      showLibraryPicker(files);
+      /* Cancelar volta para onde a exclusão foi pedida: a
+         visualização (se veio dela) ou a lista, no mesmo modo. */
+      if (opts.previewResult) showLibraryPreview(file, files, opts.previewResult, opts.mode);
+      else showLibraryPicker(files, null, opts.mode);
       showStatus('<p role="status" class="notice">Exclusão cancelada; nenhuma biblioteca foi apagada.</p>');
     });
     if (confirmBtn) confirmBtn.addEventListener("click", function () {
@@ -3693,14 +3852,14 @@ function wireDrivePanel() {
               "<strong>Meus cartões</strong> anotou a exclusão do arquivo."
             : "");
         return listLibraryFilesFromDrive().then(function (updated) {
-          showLibraryPicker(updated, success);
+          showLibraryPicker(updated, success, opts.mode);
           showStatus('<p role="status" class="notice">' + success + "</p>");
         }).catch(function () {
           var remaining = files.filter(function (other) {
             return other.nome.toLowerCase() !== result.nome.toLowerCase();
           });
           showLibraryPicker(remaining, success +
-            " Não consegui relistar a pasta agora, então confira a lista ao abrir de novo.");
+            " Não consegui relistar a pasta agora, então confira a lista ao abrir de novo.", opts.mode);
           showStatus('<p role="status" class="notice">' + success + "</p>");
         });
       }).catch(function (err) {
@@ -3717,7 +3876,7 @@ function wireDrivePanel() {
         if (err && (err.codeMissing || err.codeRejected)) {
           /* Código novo não exclui sozinho: volta à confirmação. */
           requestDriveCode(function () {
-            showDeleteLibraryConfirmation(file, files);
+            showDeleteLibraryConfirmation(file, files, opts);
           }, "voltar à confirmação de exclusão");
         }
       });
@@ -3725,28 +3884,47 @@ function wireDrivePanel() {
     box.scrollIntoView({ behavior: "smooth", block: "center" });
     if (cancelBtn) cancelBtn.focus();
   }
-  function attemptRestoreLibrary() {
-    if (!restoreBtn || restoreBtn.disabled) return;
+  /* Lista as bibliotecas da pasta Bibliotecas para restaurar
+     (mode "restore") ou só gerenciar/visualizar e excluir
+     (mode "manage"), sem carregar nem salvar nada ao abrir. */
+  function attemptListLibraries(mode) {
+    var managing = mode === "manage";
+    var triggerBtn = managing ? manageBtn : restoreBtn;
+    if (!triggerBtn || triggerBtn.disabled) return;
+    var purpose = managing ? "gerenciar as bibliotecas" : "restaurar do Drive";
     if (!getDriveCode()) {
-      showStatus('<p role="status" class="notice">Para restaurar direto do Drive, digite o ' +
-        "<strong>código de envio</strong> no campo acima. Ele fica guardado só neste aparelho " +
+      showStatus('<p role="status" class="notice">Para ' +
+        (managing ? "gerenciar as bibliotecas do Drive" : "restaurar direto do Drive") +
+        ', digite o <strong>código de envio</strong> no campo acima. Ele fica guardado só neste aparelho ' +
         "e as bibliotecas salvas são listadas em seguida.</p>");
-      requestDriveCode(attemptRestoreLibrary, "restaurar do Drive");
+      requestDriveCode(function () { attemptListLibraries(mode); }, purpose);
       return;
     }
-    var label = restoreBtn.textContent;
-    restoreBtn.disabled = true;
-    restoreBtn.textContent = "Listando bibliotecas…";
+    var label = triggerBtn.textContent;
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = "Listando bibliotecas…";
     showStatus('<p role="status" class="notice">Buscando as bibliotecas salvas na pasta Bibliotecas…</p>');
     listLibraryFilesFromDrive().then(function (files) {
       showStatus('<p role="status" class="notice">' + files.length +
         (files.length === 1 ? " biblioteca encontrada" : " bibliotecas encontradas") +
-        " na pasta Bibliotecas. Escolha qual carregar — nada foi alterado ainda.</p>");
-      showLibraryPicker(files);
+        " na pasta Bibliotecas. " +
+        (managing
+          ? "Visualize o conteúdo para decidir — nada foi restaurado, salvo ou excluído."
+          : "Escolha qual carregar — nada foi alterado ainda.") +
+        "</p>");
+      showLibraryPicker(files, null, mode);
     }).catch(function (err) {
       if (err && (err.codeMissing || err.codeRejected)) {
         showStatus(driveErrorHtml(err));
-        requestDriveCode(attemptRestoreLibrary, "restaurar do Drive");
+        requestDriveCode(function () { attemptListLibraries(mode); }, purpose);
+        return;
+      }
+      if (managing) {
+        /* Sem listagem não há o que gerenciar: só avisa, sem
+           carregar nem salvar nada. */
+        showStatus('<p role="alert" class="notice notice-warn">Não consegui listar as bibliotecas da pasta (' +
+          esc(err && err.message ? err.message : "erro inesperado") +
+          "). Nada foi restaurado, salvo ou excluído. Tente de novo em instantes.</p>");
         return;
       }
       /* Ponte antiga, sem listar: oferece o arquivo de nome único. */
@@ -3767,11 +3945,16 @@ function wireDrivePanel() {
         if (cancel) cancel.addEventListener("click", function () { box.innerHTML = ""; });
       }
     }).then(function () {
-      restoreBtn.disabled = false;
-      restoreBtn.textContent = label;
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = label;
     });
   }
-  if (restoreBtn) restoreBtn.addEventListener("click", attemptRestoreLibrary);
+  if (restoreBtn) restoreBtn.addEventListener("click", function () {
+    attemptListLibraries("restore");
+  });
+  if (manageBtn) manageBtn.addEventListener("click", function () {
+    attemptListLibraries("manage");
+  });
   var downloadBtn = $("#drive-download-library");
   if (downloadBtn) downloadBtn.addEventListener("click", function () {
     if (downloadBtn.disabled) return;
@@ -4268,7 +4451,10 @@ function renderLibrary() {
     "no painel Google Drive — ele fica guardado só neste aparelho. Alternativas: baixar neste dispositivo ou <strong>Enviar pelo celular</strong>. " +
     "Para recuperar um conjunto salvo, toque em <strong>Restaurar biblioteca do Drive</strong> no mesmo painel: ele lista as bibliotecas da pasta Bibliotecas " +
     "(nome, data e tamanho, com busca) para você escolher qual carregar e, dentro dela, marcar quais cartões restaurar — um, vários ou todos. " +
-    "Na mesma lista, <strong>Excluir</strong> elimina uma biblioteca desnecessária: depois da confirmação (nome, data e tamanho), " +
+    "Se não quiser restaurar nem salvar nada, <strong>Gerenciar bibliotecas</strong> abre a mesma lista só para conferir: " +
+    "<strong>Visualizar</strong> baixa a biblioteca e mostra os cartões (número, localidade e miniatura) sem carregar nada nem mudar a biblioteca atual, " +
+    "para você decidir se ela deve ficar; de lá também dá para carregar/restaurar ou excluir. " +
+    "Na lista e na visualização, <strong>Excluir</strong> elimina uma biblioteca desnecessária: depois da confirmação (nome, data e tamanho), " +
     "o arquivo vai para a <strong>lixeira do Drive</strong>, recuperável por 30 dias, sem apagar os cartões abertos neste aparelho; " +
     "se era a biblioteca atualmente aberta, ela continua aberta e a faixa antes de <strong>Meus cartões</strong> anota a exclusão do arquivo. " +
     "Antes de substituir, a biblioteca atual do aparelho é guardada no Drive como um arquivo novo " +
