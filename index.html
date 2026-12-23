@@ -1034,18 +1034,105 @@ function fileSlug(text) {
   return String(text || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()
     .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "territorio";
 }
-function exportLibrary() {
+function libraryExportFile() {
   var payload = {
     app: "cartoes-de-territorio-externo", version: 1,
     exportedAt: new Date().toISOString(), cards: library.cards
   };
   var d = new Date();
-  var stamp = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-  downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }),
-    "cartoes-de-territorio-biblioteca-" + stamp + ".json");
+  var stamp = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" +
+    String(d.getDate()).padStart(2, "0") + "-" +
+    String(d.getHours()).padStart(2, "0") + String(d.getMinutes()).padStart(2, "0");
+  return {
+    blob: new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }),
+    filename: "cartoes-de-territorio-biblioteca-" + stamp + ".json",
+    exportedAt: payload.exportedAt
+  };
+}
+function markLibraryExported(exportedAt) {
   library.dirty = false;
-  library.exportedAt = payload.exportedAt;
+  library.exportedAt = exportedAt;
   persistLibrary();
+}
+function exportLibrary() {
+  var file = libraryExportFile();
+  downloadBlob(file.blob, file.filename);
+  markLibraryExported(file.exportedAt);
+  return file;
+}
+
+/* ------------------------------------------------------------------ */
+/* Google Drive — pasta pública "Territórios"                          */
+/* Pastas criadas no Drive do João e compartilhadas como "qualquer     */
+/* pessoa com o link pode ver". Este aplicativo é público e sem       */
+/* login, então ele NÃO grava direto no Drive de ninguém: os botões    */
+/* geram/baixam o arquivo com nome claro e abrem a pasta certa para    */
+/* enviar, ou usam o compartilhamento nativo do celular (onde a       */
+/* pessoa escolhe o Drive e a pasta). Nunca prometer gravação          */
+/* automática sem login.                                               */
+/* ------------------------------------------------------------------ */
+var DRIVE_FOLDERS = {
+  territorios: { label: "Territórios", url: "https://drive.google.com/drive/folders/1XW7OY7dt2iXl0dzdaIArc4UzkOJQLeFB" },
+  rural: { label: "Rural", url: "https://drive.google.com/drive/folders/1r8eoEKFPTX_jvvxJqDaIV2ALESPhGr23" },
+  urbana: { label: "Urbana", url: "https://drive.google.com/drive/folders/1NZrcqmmpsw8npv-r2nlA0E9f9uydcTee" },
+  bibliotecas: { label: "Bibliotecas", url: "https://drive.google.com/drive/folders/1YfB71RppD0kWlHdBI_CXIuVdGKinYtvQ" }
+};
+function driveFolderLink(kind, className, text) {
+  var folder = DRIVE_FOLDERS[kind];
+  return '<a class="' + className + '" href="' + folder.url + '" target="_blank" rel="noopener noreferrer" ' +
+    'aria-label="Abrir a pasta ' + folder.label + ' do Google Drive em outra aba">' + text + "</a>";
+}
+/* Compartilhamento nativo do celular (Web Share com arquivo): é o
+   meio de escolher "Drive" na folha de compartilhamento e salvar na
+   pasta Rural, Urbana ou Bibliotecas com a conta da própria pessoa. */
+function canShareFiles() {
+  try {
+    if (!navigator.share || !navigator.canShare || typeof File === "undefined") return false;
+    return navigator.canShare({ files: [new File([""], "teste.txt", { type: "text/plain" })] });
+  } catch (e) { return false; }
+}
+function shareFile(blob, filename, title, text) {
+  var file = new File([blob], filename, { type: blob.type || "application/octet-stream" });
+  if (!navigator.canShare || !navigator.canShare({ files: [file] })) {
+    return Promise.reject(new Error("sem-compartilhar"));
+  }
+  return navigator.share({ files: [file], title: title, text: text });
+}
+/* Reserva a aba da pasta ainda dentro do toque (antes de gerar o
+   arquivo), para o navegador não bloquear a abertura depois. */
+function reserveDriveTab() {
+  var win = null;
+  try { win = window.open("about:blank", "_blank"); } catch (e) { win = null; }
+  if (win) { try { win.opener = null; } catch (e) { /* segue sem isso */ } }
+  return win;
+}
+function openReservedDriveTab(win, kind) {
+  var url = DRIVE_FOLDERS[kind].url;
+  try {
+    if (win && !win.closed) { win.location.replace(url); return true; }
+  } catch (e) { /* tenta abrir direto abaixo */ }
+  try { return !!window.open(url, "_blank"); } catch (e) { return false; }
+}
+function closeReservedDriveTab(win) {
+  try { if (win && !win.closed) win.close(); } catch (e) { /* aba já fechada */ }
+}
+/* Salvar a biblioteca no Drive: baixa o JSON com nome/data e abre a
+   pasta Bibliotecas para enviar o arquivo baixado. */
+function saveLibraryToDrive() {
+  var win = reserveDriveTab();
+  var file = exportLibrary();
+  var opened = openReservedDriveTab(win, "bibliotecas");
+  return { filename: file.filename, opened: opened };
+}
+function shareLibraryFile() {
+  var file = libraryExportFile();
+  return shareFile(file.blob, file.filename,
+    "Biblioteca de cartões de território",
+    "Salvar na pasta Territórios > Bibliotecas do Google Drive: " + file.filename)
+    .then(function () {
+      markLibraryExported(file.exportedAt);
+      return file;
+    });
 }
 function parseImportedLibrary(text) {
   var parsed = JSON.parse(text);
@@ -1371,7 +1458,10 @@ function pngWithCardSize(blob) {
     return new Blob([out], { type: "image/png" });
   }).catch(function () { return blob; });
 }
-function downloadCardPng(card, dataOverride) {
+/* Gera o PNG limpo do cartão (14,5 × 9 cm, borda branca ao redor)
+   sem baixar: quem chama decide baixar, enviar ao Drive ou
+   compartilhar pelo celular. */
+function makeCardPng(card, dataOverride) {
   var data = normalizeData(clone(dataOverride || (card && card.data) || {}),
     (dataOverride && dataOverride.locality) || (card && card.locality),
     (dataOverride && dataOverride.number) || (card && card.number));
@@ -1396,8 +1486,47 @@ function downloadCardPng(card, dataOverride) {
     if (!blob) throw new Error("blob");
     return pngWithCardSize(blob);
   }).then(function (blob) {
-    downloadBlob(blob, "cartao-" + fileSlug(data.locality) + "-" + fileSlug(data.number) + ".png");
-    return data;
+    return { blob: blob, data: data };
+  });
+}
+function downloadCardPng(card, dataOverride) {
+  return makeCardPng(card, dataOverride).then(function (result) {
+    downloadBlob(result.blob,
+      "cartao-" + fileSlug(result.data.locality) + "-" + fileSlug(result.data.number) + ".png");
+    return result.data;
+  });
+}
+/* Nome claro da imagem no Drive: territorio-rural-1-localidade.png */
+function driveCardFilename(data, kind) {
+  return "territorio-" + (kind === "urbana" ? "urbana" : "rural") + "-" +
+    fileSlug(data.number) + "-" + fileSlug(data.locality) + ".png";
+}
+/* Salvar a imagem no Drive (Rural ou Urbana): baixa o PNG com nome
+   claro e abre a pasta escolhida para enviar o arquivo. Sem login o
+   aplicativo não grava direto no Drive — quem envia é a pessoa, na
+   pasta já aberta (no Drive: + Novo > Upload). */
+function saveCardImageToDrive(card, dataOverride, kind) {
+  var win = reserveDriveTab();
+  return makeCardPng(card, dataOverride).then(function (result) {
+    var filename = driveCardFilename(result.data, kind);
+    downloadBlob(result.blob, filename);
+    var opened = openReservedDriveTab(win, kind);
+    return { filename: filename, opened: opened, kind: kind, data: result.data };
+  }).catch(function (err) {
+    closeReservedDriveTab(win);
+    throw err;
+  });
+}
+/* Enviar a imagem pelo compartilhamento nativo do celular, para
+   escolher o Drive e a pasta (Rural ou Urbana) na folha do aparelho. */
+function shareCardImage(card, dataOverride) {
+  return makeCardPng(card, dataOverride).then(function (result) {
+    var filename = "territorio-" + fileSlug(result.data.number) + "-" +
+      fileSlug(result.data.locality) + ".png";
+    return shareFile(result.blob, filename,
+      "Cartão de território " + result.data.number + " — " + result.data.locality,
+      "Salvar na pasta Territórios > Rural ou Urbana do Google Drive: " + filename)
+      .then(function () { return { filename: filename, data: result.data }; });
   });
 }
 
@@ -2527,6 +2656,81 @@ function updateInstallPanel() {
   wireInstallPanel();
 }
 
+/* Painel Google Drive na tela inicial: abrir as pastas públicas
+   Territórios/Rural/Urbana/Bibliotecas e salvar a biblioteca nelas. */
+function drivePanelHtml() {
+  return '<section class="panel" id="drive-panel" aria-label="Google Drive, pasta Territórios" style="margin-top:1.25rem">' +
+    '<h2 style="font-size:1rem;margin:0">Google Drive — pasta Territórios</h2>' +
+    '<p class="small dim" style="margin:0.5rem 0 0">As imagens dos cartões ficam nas pastas <strong>Rural</strong> e ' +
+    "<strong>Urbana</strong>, e as cópias da biblioteca (arquivo JSON) na pasta <strong>Bibliotecas</strong>. " +
+    "A pasta Territórios é pública: <strong>qualquer pessoa com o link pode ver</strong> o que estiver lá.</p>" +
+    '<div class="row" style="margin-top:0.75rem">' +
+    driveFolderLink("territorios", "btn btn-primary", "Abrir Territórios") +
+    driveFolderLink("rural", "btn btn-accent-outline", "Abrir Rural") +
+    driveFolderLink("urbana", "btn btn-accent-outline", "Abrir Urbana") +
+    driveFolderLink("bibliotecas", "btn btn-accent-outline", "Abrir Bibliotecas") +
+    "</div>" +
+    '<p class="small dim" style="margin:0.75rem 0 0">Como este aplicativo é público e sem login, ele não grava direto ' +
+    "no Drive. Os botões <strong>Salvar no Drive</strong> geram e baixam o arquivo com nome claro e abrem a pasta certa: " +
+    "lá dentro, toque em <strong>+ Novo &gt; Upload</strong> e escolha o arquivo baixado. No celular, " +
+    "<strong>Enviar pelo celular</strong> abre o compartilhamento do aparelho para você escolher o Drive e a pasta.</p>" +
+    '<div class="row" style="margin-top:0.75rem">' +
+    '<button type="button" class="btn btn-primary" id="drive-save-library">Salvar biblioteca no Drive (JSON)</button>' +
+    (canShareFiles()
+      ? '<button type="button" class="btn btn-accent-outline" style="border-width:2px" id="drive-share-library">Enviar biblioteca pelo celular…</button>'
+      : "") +
+    "</div>" +
+    '<p class="small dim" style="margin:0.75rem 0 0">Para guardar a <strong>imagem de um cartão</strong>, use ' +
+    "<strong>Salvar no Drive (Rural)</strong> ou <strong>Salvar no Drive (Urbana)</strong> em cada cartão abaixo, " +
+    "ou os mesmos botões dentro do editor do cartão.</p>" +
+    '<div id="drive-status" aria-live="polite"></div>' +
+    "</section>";
+}
+function wireDrivePanel() {
+  var status = $("#drive-status");
+  function showStatus(html) { if (status) status.innerHTML = html; }
+  function clearDirtyBanner() {
+    var banner = document.querySelector(".dirty-banner");
+    if (banner) banner.remove();
+  }
+  var saveBtn = $("#drive-save-library");
+  if (saveBtn) saveBtn.addEventListener("click", function () {
+    if (saveBtn.disabled) return;
+    saveBtn.disabled = true;
+    try {
+      var result = saveLibraryToDrive();
+      clearDirtyBanner();
+      showStatus('<p role="status" class="notice">Arquivo <strong>' + esc(result.filename) + "</strong> baixado. " +
+        (result.opened
+          ? "Na pasta <strong>Bibliotecas</strong> que abriu, toque em <strong>+ Novo &gt; Upload</strong> e escolha esse arquivo."
+          : "Abra a pasta " + driveFolderLink("bibliotecas", "", "Bibliotecas") +
+            ", toque em <strong>+ Novo &gt; Upload</strong> e escolha esse arquivo.") +
+        "</p>");
+    } catch (e) {
+      showStatus('<p role="alert" class="notice notice-warn">Não foi possível gerar o arquivo da biblioteca. ' +
+        "Tente <strong>Exportar biblioteca (JSON)</strong> acima.</p>");
+    }
+    saveBtn.disabled = false;
+  });
+  var shareBtn = $("#drive-share-library");
+  if (shareBtn) shareBtn.addEventListener("click", function () {
+    if (shareBtn.disabled) return;
+    shareBtn.disabled = true;
+    shareLibraryFile().then(function (file) {
+      clearDirtyBanner();
+      showStatus('<p role="status" class="notice">Biblioteca enviada pelo compartilhamento do celular (' +
+        esc(file.filename) + "). Se escolheu o Drive, confira na pasta <strong>Territórios &gt; Bibliotecas</strong>.</p>");
+    }).catch(function (err) {
+      if (err && err.name === "AbortError") {
+        showStatus('<p role="status" class="notice">Compartilhamento cancelado; nada foi enviado.</p>');
+      } else {
+        showStatus('<p role="alert" class="notice notice-warn">O celular não abriu o compartilhamento. ' +
+          "Use <strong>Salvar biblioteca no Drive (JSON)</strong>: baixa o arquivo e abre a pasta Bibliotecas para enviar.</p>");
+      }
+    }).then(function () { shareBtn.disabled = false; });
+  });
+}
+
 function renderLibrary() {
   var app = $("#app");
   var cards = sortedCards();
@@ -2539,7 +2743,8 @@ function renderLibrary() {
     '<h1 class="serif" style="font-size:1.6rem;margin:0">Cartões de Território</h1>' +
     '<p class="small dim" style="margin:0.35rem 0 0">Monte o cartão de 14,5 × 9 cm desenhando sobre o print do mapa, ' +
     "imprima em A4 a 100% (1 ou 3 por folha) ou baixe a imagem para compartilhar. " +
-    "Os cartões ficam salvos neste navegador; para enviar seu trabalho de volta, exporte a biblioteca em arquivo JSON.</p>" +
+    "Os cartões ficam salvos neste navegador; para enviar seu trabalho de volta, exporte a biblioteca em arquivo JSON " +
+    "ou guarde imagens e biblioteca nas pastas do Google Drive abaixo.</p>" +
     "</header>" +
     noticeHtml() +
     (library.dirty
@@ -2563,6 +2768,8 @@ function renderLibrary() {
     "</div>" +
     '<div id="import-confirm"></div>' +
     "</section>" +
+
+    drivePanelHtml() +
 
     '<section class="panel" aria-label="Novo cartão" style="margin-top:1.25rem">' +
     '<h2 style="font-size:1rem;margin:0">Novo cartão</h2>' +
@@ -2635,6 +2842,12 @@ function renderLibrary() {
     "<li>Já tem um <strong>cartão pronto</strong> ou um <strong>mapa</strong> em imagem? Use <strong>Importar e separar elementos</strong>: " +
     "a imagem é analisada ampliada no aparelho e área/quarteirões, ruas, rodovia grossa, rio azul, pontos e nomes entram separados e arrastáveis. " +
     "Confira a prévia, corrija os “Editar nome”, preencha localidade e número e salve como cartão novo — é uma aproximação para ajustar no editor.</li>" +
+    "<li>Para guardar no <strong>Google Drive</strong>, use o painel <strong>Google Drive — pasta Territórios</strong>: " +
+    "<strong>Abrir Territórios/Rural/Urbana/Bibliotecas</strong> leva direto às pastas (públicas, qualquer pessoa com o link pode ver). " +
+    "A imagem de um cartão vai para <strong>Rural</strong> ou <strong>Urbana</strong> pelos botões <strong>Salvar no Drive</strong> do cartão ou do editor, " +
+    "e a biblioteca vai para <strong>Bibliotecas</strong> por <strong>Salvar biblioteca no Drive (JSON)</strong>. " +
+    "Como o aplicativo é público e sem login, ele não grava direto no Drive: o arquivo é baixado com nome claro e a pasta abre " +
+    "para você enviar (+ Novo &gt; Upload), ou use <strong>Enviar pelo celular</strong> e escolha o Drive e a pasta no compartilhamento do aparelho.</li>" +
     "<li>Terminou? Volte aqui e toque em <strong>Exportar biblioteca</strong> para enviar o arquivo JSON de volta ao João.</li>" +
     "</ol></details>" +
 
@@ -2647,11 +2860,14 @@ function renderLibrary() {
     '<p class="small">Neste navegador, neste aparelho — sem conta e sem servidor. Se trocar de celular, limpar os dados do ' +
     "navegador ou abrir em outro navegador, a biblioteca daqui não vai junto. Por isso, exporte o arquivo JSON sempre que " +
     "fizer alterações importantes e guarde/envie esse arquivo: ele é a cópia de segurança e o jeito de trocar os cartões entre pessoas. " +
+    "As pastas do Google Drive (Territórios &gt; Rural, Urbana e Bibliotecas) guardam as imagens e essas cópias da biblioteca; " +
+    "são públicas para qualquer pessoa com o link ver, e o aplicativo sem login não grava nelas sozinho — ele baixa o arquivo e abre a pasta para você enviar. " +
     "Instalar o aplicativo não muda nada disso: abrindo pelo ícone é a mesma biblioteca deste navegador, e ele funciona offline.</p></details>" +
     "</main>";
 
   renderCardList("");
   wireInstallPanel();
+  wireDrivePanel();
   $("#search").addEventListener("input", function (e) { renderCardList(e.target.value); });
 
   $("#create-btn").addEventListener("click", function () {
@@ -2825,6 +3041,12 @@ function renderCardList(search) {
       '<button type="button" class="btn btn-accent-outline" style="border-width:2px" data-png="' + esc(card.id) +
       '" aria-label="Salvar só o cartão ' + esc(card.locality) + ", território " + esc(card.number) +
       ' em PNG, sem folha A4">⬇ Salvar só o cartão (PNG)</button>' +
+      '<button type="button" class="btn btn-outline" data-drive-rural="' + esc(card.id) +
+      '" aria-label="Salvar a imagem do cartão ' + esc(card.locality) + ", território " + esc(card.number) +
+      ' no Google Drive, pasta Rural: baixa o PNG e abre a pasta para enviar">Salvar no Drive (Rural)</button>' +
+      '<button type="button" class="btn btn-outline" data-drive-urbana="' + esc(card.id) +
+      '" aria-label="Salvar a imagem do cartão ' + esc(card.locality) + ", território " + esc(card.number) +
+      ' no Google Drive, pasta Urbana: baixa o PNG e abre a pasta para enviar">Salvar no Drive (Urbana)</button>' +
       '<button type="button" class="btn btn-outline" data-print="' + esc(card.id) + '">Folha A4</button>' +
       '<button type="button" class="btn btn-outline" data-duplicate="' + esc(card.id) + '">Duplicar</button>' +
       '<button type="button" class="btn btn-danger" data-delete="' + esc(card.id) + '">Excluir</button>' +
@@ -2847,6 +3069,27 @@ function renderCardList(search) {
         btn.textContent = "Não foi possível gerar o PNG";
       }).then(function () {
         setTimeout(function () { btn.disabled = false; btn.textContent = label; }, 2600);
+      });
+    });
+  });
+  [["[data-drive-rural]", "rural"], ["[data-drive-urbana]", "urbana"]].forEach(function (cfg) {
+    $all(cfg[0], box).forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var card = findCard(btn.getAttribute(cfg[0].slice(1, -1)));
+        if (!card || btn.disabled) return;
+        var kind = cfg[1];
+        var label = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "Gerando imagem…";
+        saveCardImageToDrive(card, null, kind).then(function (result) {
+          btn.textContent = result.opened
+            ? "PNG baixado ✓ envie na pasta " + DRIVE_FOLDERS[kind].label
+            : "PNG baixado ✓ abra a pasta pelo painel Drive";
+        }).catch(function () {
+          btn.textContent = "Não foi possível gerar a imagem";
+        }).then(function () {
+          setTimeout(function () { btn.disabled = false; btn.textContent = label; }, 5000);
+        });
       });
     });
   });
@@ -2969,6 +3212,20 @@ function renderEditor(cardId) {
     '<button type="button" class="btn btn-primary btn-big" id="png-btn">⬇ Salvar só o cartão (PNG)</button>' +
     '<button type="button" class="btn btn-accent-outline btn-big" id="print-btn" style="border-width:2px">Folha A4 para imprimir</button>' +
     "</div>" +
+    '<div class="row" style="margin-top:0.75rem" role="group" aria-label="Salvar a imagem deste cartão no Google Drive">' +
+    '<button type="button" class="btn btn-accent-outline btn-big" id="drive-rural-btn" style="border-width:2px">Salvar imagem no Drive (Rural)</button>' +
+    '<button type="button" class="btn btn-accent-outline btn-big" id="drive-urbana-btn" style="border-width:2px">Salvar imagem no Drive (Urbana)</button>' +
+    (canShareFiles()
+      ? '<button type="button" class="btn btn-outline btn-big" id="drive-share-btn">Enviar pelo celular…</button>'
+      : "") +
+    driveFolderLink("territorios", "btn btn-outline btn-big", "Abrir pasta Territórios") +
+    "</div>" +
+    '<p class="tiny dim">Google Drive: <strong>Salvar imagem no Drive</strong> baixa o PNG deste cartão com nome claro ' +
+    "(territorio-rural ou territorio-urbana, número e localidade) e abre a pasta Rural ou Urbana para enviar " +
+    "(no Drive: + Novo &gt; Upload). Como o aplicativo é público e sem login, ele não grava direto no Drive. " +
+    (canShareFiles()
+      ? "<strong>Enviar pelo celular</strong> abre o compartilhamento do aparelho: escolha o Drive e a pasta Rural ou Urbana."
+      : "A pasta Territórios é pública: qualquer pessoa com o link pode ver.") + "</p>" +
     '<p class="tiny dim">' + (card.data && card.data.ref && card.data.ref.mapImage
       ? "“Salvar só o cartão (PNG)” baixa somente este cartão, limpo, em 14,5 × 9 cm, com borda branca ao redor e sem folha A4 — com o mapa e os nomes por cima. A folha A4 é a opção para imprimir 1 ou 3 cartões. Ao terminar, volte aos cartões e exporte a biblioteca para enviar o arquivo JSON de volta."
       : "“Salvar só o cartão (PNG)” baixa somente este cartão, limpo, em 14,5 × 9 cm, com borda branca ao redor e sem folha A4, para compartilhar com quem vai ao local. A referência/decalque por baixo nunca entra no PNG nem na folha. Ao terminar, volte aos cartões e exporte a biblioteca para enviar o arquivo JSON de volta.") + "</p>" +
@@ -2995,6 +3252,12 @@ function renderEditor(cardId) {
     renderPrint([id, id, id], function () { renderEditor(id); });
   });
   $("#png-btn").addEventListener("click", exportCardPng);
+  [["#drive-rural-btn", "rural"], ["#drive-urbana-btn", "urbana"]].forEach(function (cfg) {
+    var driveBtn = $(cfg[0]);
+    if (driveBtn) driveBtn.addEventListener("click", function () { exportCardImageToDrive(cfg[1]); });
+  });
+  var driveShareBtn = $("#drive-share-btn");
+  if (driveShareBtn) driveShareBtn.addEventListener("click", shareCardImageFromEditor);
 
   bindZoomGestures();
   bindSvgPointer();
@@ -8518,6 +8781,48 @@ function exportCardPng() {
     E.notice = "Não foi possível gerar o PNG do cartão.";
   }).then(function () {
     if (btn) { btn.disabled = false; btn.textContent = "⬇ Salvar só o cartão (PNG)"; }
+    updateEditorChrome();
+  });
+}
+
+/* Salvar a imagem deste cartão no Drive (Rural/Urbana): baixa o PNG
+   com nome claro e abre a pasta para enviar. */
+function exportCardImageToDrive(kind) {
+  if (!E) return;
+  var btn = $(kind === "urbana" ? "#drive-urbana-btn" : "#drive-rural-btn");
+  if (btn && btn.disabled) return;
+  var label = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "Gerando imagem…"; }
+  saveCardImageToDrive(E.card, E.data, kind).then(function (result) {
+    E.notice = "Imagem " + result.filename + " baixada. " + (result.opened
+      ? "Na pasta " + DRIVE_FOLDERS[kind].label + " do Drive que abriu, toque em + Novo > Upload e escolha esse arquivo."
+      : "Abra a pasta " + DRIVE_FOLDERS[kind].label + " pelo botão Abrir pasta Territórios e envie esse arquivo (+ Novo > Upload).");
+  }).catch(function () {
+    E.notice = "Não foi possível gerar a imagem do cartão para o Drive.";
+  }).then(function () {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+    updateEditorChrome();
+  });
+}
+
+/* Enviar a imagem pelo compartilhamento nativo do celular, para
+   escolher o Drive e a pasta Rural ou Urbana. */
+function shareCardImageFromEditor() {
+  if (!E) return;
+  var btn = $("#drive-share-btn");
+  if (btn && btn.disabled) return;
+  var label = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "Gerando imagem…"; }
+  shareCardImage(E.card, E.data).then(function (result) {
+    E.notice = "Imagem " + result.filename + " enviada pelo compartilhamento do celular. " +
+      "Se escolheu o Drive, confira na pasta Territórios > Rural ou Urbana.";
+  }).catch(function (err) {
+    E.notice = err && err.name === "AbortError"
+      ? "Compartilhamento cancelado; nada foi enviado."
+      : "O celular não abriu o compartilhamento. Use Salvar imagem no Drive (Rural ou Urbana): " +
+        "baixa o PNG e abre a pasta para enviar.";
+  }).then(function () {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
     updateEditorChrome();
   });
 }
