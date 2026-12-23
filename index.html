@@ -2438,6 +2438,7 @@ function renderLibrary() {
         saveLibrary(false);
         setNotice("Biblioteca importada: " + imported.length + (imported.length === 1 ? " cartão." : " cartões."));
         renderLibrary();
+        repairSavedTerr7Card();
       });
       $("#import-merge").addEventListener("click", function () {
         var existing = {};
@@ -2450,6 +2451,7 @@ function renderLibrary() {
         saveLibrary(true);
         setNotice("Cartões do arquivo adicionados à biblioteca. Exporte de novo quando terminar para enviar tudo junto.");
         renderLibrary();
+        repairSavedTerr7Card();
       });
     }).catch(function () {
       setNotice("Não foi possível ler esse arquivo. Tente de novo.");
@@ -6188,26 +6190,106 @@ function eraseMaskOnCanvas(canvas, maskCanvas) {
 /* Mapa final do cartão (ref.mapImage): o fundo da imagem fica
    exatamente na cor de fundo do cartão e a área laranja vivo vira a
    cor da área do cartão (salmão #f7b267 no padrão), sem retângulo de
-   fundo diferente. Ruas brancas/cinza, rodovia, rio, textos e ícones
-   não são tocados. Vale ao reimportar a imagem num cartão que já tem
+   fundo diferente. Vale ao reimportar a imagem num cartão que já tem
    mapa final, ao concluir o processo só com pontos de referência e
-   ao limpar/retocar esse mapa. */
+   ao limpar/retocar esse mapa.
+
+   PROTEÇÃO DAS VIAS (correção do Terr. 7): a versão anterior pintava
+   TODO pixel claro neutro (r>=g>=b, r>195) com a cor do fundo e todo
+   laranja vivo com a cor da área. Via branca/cinza-clara — como a
+   via inferior Martim Lutero — e rodovia laranja são exatamente
+   dessas cores, então concluir sem estilizar APAGAVA a via e só
+   ficava o nome (elemento por cima da imagem). Concluir sem
+   estilizar / deixar como está nunca pode apagar via, elemento ou
+   parte da imagem. Agora a recoloração é estrutural: só entra na
+   cor do fundo/área o que é região espessa (campo, margem, bloco/
+   quarteirão), por abertura morfológica da máscara candidata
+   (erosão + dilatação de mesmo raio, via transformada de
+   distância); faixa longa e fina (via) não tem núcleo espesso e
+   fica exatamente como estava, mesmo ligada à margem ou ao bloco.
+   Componente em faixa longa (comprimento muito maior que a
+   espessura) também é preservado inteiro. Rio, textos, ícones e
+   vias escuras não são candidatos e não são tocados. */
+function paintThickRegions(px, mask, w, h, color, radius) {
+  var total = w * h, i;
+  var any = false;
+  for (i = 0; i < total; i += 1) if (mask[i]) { any = true; break; }
+  if (!any) return;
+  var labeled = labelComponents(mask, w, h, true);
+  var labels = labeled.labels, stats = labeled.stats;
+  var dist = maskDistance(mask, w, h);
+  var maxThick = new Float32Array(stats.count);
+  for (i = 0; i < total; i += 1) {
+    var id = labels[i];
+    if (id >= 0 && dist[i] > maxThick[id]) maxThick[id] = dist[i];
+  }
+  var maxDim = Math.max(w, h);
+  var isStrip = new Uint8Array(stats.count);
+  var hasCore = new Uint8Array(stats.count);
+  var paintWhole = new Uint8Array(stats.count);
+  for (var k = 0; k < stats.count; k += 1) {
+    var info = compInfo(stats, k);
+    var length = Math.max(info.bw, info.bh);
+    var thickness = Math.max(1, maxThick[k] * 2);
+    /* Faixa longa: via/rodovia. Bloco/margem/campo não é faixa. */
+    if (length >= maxDim * 0.22 && length / thickness >= 6 &&
+        maxThick[k] <= radius * 1.6) isStrip[k] = 1;
+    if (maxThick[k] > radius) hasCore[k] = 1;
+    /* Sem núcleo espesso, só pinta inteiro o bolsão compacto de
+       fundo/área (quase quadrado e cheio). Trecho curto ou
+       segmentado de via é alongado/fino e fica como está: concluir
+       sem estilizar nunca apaga via, nem trecho dela. */
+    if (!hasCore[k] && !isStrip[k] && info.fill >= 0.45 &&
+        length / thickness <= 4) paintWhole[k] = 1;
+  }
+  /* Núcleo espesso (erosão) e volta por dilatação do mesmo raio:
+     a abertura restaura o bloco/margem e não alcança o meio da via. */
+  var notCore = new Uint8Array(total);
+  for (i = 0; i < total; i += 1) {
+    var cid = labels[i];
+    notCore[i] = (mask[i] && cid >= 0 && !isStrip[cid] && dist[i] > radius) ? 0 : 1;
+  }
+  var distToCore = maskDistance(notCore, w, h);
+  for (i = 0; i < total; i += 1) {
+    if (!mask[i]) continue;
+    var comp = labels[i];
+    if (comp < 0 || isStrip[comp]) continue;
+    /* Bolsão compacto sem núcleo: pinta inteiro. Com núcleo: só a
+       abertura. Fino/alongado sem núcleo: preservado. */
+    if (paintWhole[comp] || (hasCore[comp] && distToCore[i] <= radius + 0.5)) {
+      px[i * 4] = color[0]; px[i * 4 + 1] = color[1]; px[i * 4 + 2] = color[2];
+    }
+  }
+}
 function normalizeMapCanvasColors(canvas, bgHex, areaHex) {
   var bg = hexToRgb(bgHex) || [207, 232, 201];
   var area = hexToRgb(areaHex) || [247, 178, 103];
+  var w = canvas.width, h = canvas.height, total = w * h;
   var ctx = canvas.getContext("2d", { willReadFrequently: true });
-  var image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  var image = ctx.getImageData(0, 0, w, h);
   var px = image.data;
-  for (var i = 0; i < px.length; i += 4) {
-    var r = px[i], g = px[i + 1], b = px[i + 2];
+  var areaMask = new Uint8Array(total);
+  var neutralMask = new Uint8Array(total);
+  for (var i = 0; i < total; i += 1) {
+    var r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
     if (r > 150 && r - g > 38 && g - b > 28 && g < 205) {
-      px[i] = area[0]; px[i + 1] = area[1]; px[i + 2] = area[2];
-    } else if ((g > r + 4 && g >= b - 2 && r > 165 && g > 185 && b > 150) ||
-        (r >= g && g >= b && r > 195 && r - b < 55)) {
-      px[i] = bg[0]; px[i + 1] = bg[1]; px[i + 2] = bg[2];
+      areaMask[i] = 1;
+    } else if (g > r + 4 && g >= b - 2 && r > 165 && g > 185 && b > 150) {
+      /* Fundo verde-claro do campo/margem: vai para a cor do cartão.
+         Via não é verde-clara, então aqui não há via para apagar. */
+      px[i * 4] = bg[0]; px[i * 4 + 1] = bg[1]; px[i * 4 + 2] = bg[2];
+    } else if (r >= g && g >= b && r > 195 && r - b < 55) {
+      /* Claro neutro pode ser margem/bloco OU via branca/cinza:
+         só a parte espessa vira fundo (paintThickRegions). */
+      neutralMask[i] = 1;
     }
-    px[i + 3] = 255;
+    px[i * 4 + 3] = 255;
   }
+  var minDim = Math.min(w, h);
+  paintThickRegions(px, neutralMask, w, h, bg,
+    Math.max(12, Math.min(34, minDim * 0.026)));
+  paintThickRegions(px, areaMask, w, h, area,
+    Math.max(12, Math.min(34, minDim * 0.026)));
   ctx.putImageData(image, 0, 0);
   return canvas;
 }
@@ -6229,8 +6311,11 @@ function normalizeCardReferenceColors(card, snapshotUrl, bgHex, areaHex) {
       normalizeMapCanvasColors(canvas, bgHex, areaHex);
       var url = mapCanvasDataUrl(canvas);
       var changed = false;
-      ["referenceDataUrl", "referenceOriginalDataUrl",
-        "referenceCleanDataUrl", "referenceCleanBaseDataUrl"].forEach(function (key) {
+      /* NUNCA sobrescrever o original guardado nem o mapa limpo base:
+         são a fonte para desfazer/restaurar. A versão anterior
+         trocava também referenceOriginalDataUrl quando ele era igual
+         à imagem exibida, destruindo a única cópia com a via. */
+      ["referenceDataUrl", "referenceCleanDataUrl"].forEach(function (key) {
         if (card[key] === snapshotUrl) { card[key] = url; changed = true; }
       });
       if (!changed) return;
@@ -6240,6 +6325,65 @@ function normalizeCardReferenceColors(card, snapshotUrl, bgHex, areaHex) {
     } catch (e) { /* sem normalização, o mapa continua como importado */ }
   };
   img.src = snapshotUrl;
+}
+/* Restauração única do Terr. 7 já salvo: concluir sem estilizar na
+   Etapa 3 apagou a via inferior Martim Lutero da imagem (só ficou o
+   nome). Recupera a via da fonte guardada — mapa limpo base, se ele
+   ainda difere da imagem apagada, senão o print original refeito na
+   Etapa 1 com a intensidade salva (ou usado como está, se foi esse
+   o caminho) — com a normalização nova, que protege as vias. Só
+   mexe nas imagens do próprio cartão: sem duplicar, sem tocar em
+   pontos, nomes, enquadramento ou edições. Cartão concluído já com
+   a correção (safeConcludeV1) nunca entra aqui. */
+function repairSavedTerr7Card() {
+  library.cards.forEach(function (card) {
+    var data = card && card.data, wf = data && data.workflow;
+    if (!data || !wf || wf.stage !== 4 || wf.style || wf.noStyle !== true ||
+        wf.safeConcludeV1 || wf.roadRestoreV1) return;
+    if (String(card.number || data.number || "") !== "7") return;
+    if (!data.ref || !data.ref.mapImage) return;
+    var hasMartim = (data.elements || []).some(function (el) {
+      return /martim\s+lutero/i.test(String((el && (el.text || el.name)) || ""));
+    });
+    if (!hasMartim) return;
+    var base = card.referenceCleanBaseDataUrl;
+    var original = card.referenceOriginalDataUrl;
+    var source = null, rebuildClean = false;
+    if (base && base.indexOf("data:image/") === 0 &&
+        base !== card.referenceDataUrl) {
+      source = base;
+    } else if (original && original.indexOf("data:image/") === 0 &&
+        original !== card.referenceDataUrl) {
+      source = original;
+      rebuildClean = wf.mode === "clean" || Boolean(wf.cleanApplied) ||
+        Boolean(wf.approvedClean) || Boolean(card.referenceCleanDataUrl);
+    }
+    wf.roadRestoreV1 = true;
+    wf.safeConcludeV1 = true;
+    if (!source) { saveLibrary(true); return; }
+    var img = new Image();
+    img.onload = function () {
+      try {
+        var canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+        canvas.getContext("2d").drawImage(img, 0, 0);
+        if (rebuildClean) {
+          canvas = cleanMapCanvas(canvas, (wf.intensity || 65) / 100);
+          /* Base restaurada sem recoloração: fonte intacta p/ desfazer. */
+          card.referenceCleanBaseDataUrl = canvas.toDataURL("image/jpeg", 0.86);
+        }
+        normalizeMapCanvasColors(canvas, data.bg, data.areaColor);
+        var url = mapCanvasDataUrl(canvas);
+        card.referenceDataUrl = url;
+        card.referenceCleanDataUrl = url;
+        saveLibrary(true);
+        if (E && E.card === card) { renderWorkflow(); updateSvg(); updateEditorChrome(); }
+        else if ($("#card-list")) renderCardList($("#search") ? $("#search").value : "");
+      } catch (e) { saveLibrary(true); }
+    };
+    img.onerror = function () { saveLibrary(true); };
+    img.src = source;
+  });
 }
 /* Concluir o processo num cartão só com pontos/nomes (sem área, via
    ou forma desenhada por cima): a imagem do mapa é o desenho final,
@@ -6262,6 +6406,7 @@ function promoteFinalMap(next) {
   next.ref = { x: next.ref.x, y: next.ref.y, w: next.ref.w, h: next.ref.h,
     opacity: 1, visible: true, mapImage: true };
   next.workflow = next.workflow || { stage: 4, intensity: 65, mode: "clean" };
+  next.workflow.safeConcludeV1 = true;
   if (E && E.card.seedKey === "terr-8") next.workflow.frades8OriginalV3 = true;
   return true;
 }
@@ -8442,6 +8587,7 @@ function renderPrint(initialIds, onBack) {
 /* Início */
 loadLibrary();
 renderLibrary();
+repairSavedTerr7Card();
 preloadSeedMaps();
 </script>
   </body>
