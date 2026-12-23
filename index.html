@@ -186,6 +186,10 @@
       .wf-ref-item.wf-ref-selected { outline: 3px solid var(--accent); }
       .wf-style-preview { margin-top: 0.75rem; border: 2px dashed var(--accent); border-radius: 0.75rem; padding: 0.75rem; background: var(--bg); }
       .wf-style-preview img { display: block; width: 100%; max-height: 52vh; object-fit: contain; border-radius: 0.6rem; outline: 1px solid var(--border); background: #fff; margin-top: 0.5rem; }
+      .restore-list { list-style: none; margin: 0.6rem 0 0; padding: 0; display: grid; gap: 0.5rem; max-height: 16rem; overflow: auto; }
+      .restore-item { display: flex; align-items: center; gap: 0.6rem; border: 1px solid var(--border); border-radius: 0.75rem; background: var(--surface); padding: 0.6rem 0.75rem; }
+      .restore-item .restore-meta { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+      label.restore-item { cursor: pointer; min-height: 2.75rem; }
       @media print { body { background: #fff; } }
     </style>
   </head>
@@ -231,11 +235,28 @@ function normalizeData(raw, locality, number) {
   var base = defaultData(locality || "", number || "");
   if (!raw || typeof raw !== "object") return base;
   var out = {};
-  Object.keys(base).forEach(function (k) { out[k] = raw[k] === undefined ? base[k] : raw[k]; });
+  /* Preserva TODAS as chaves vindas do arquivo (inclusive as que esta
+     versão não conhece): importar/restaurar nunca pode apagar parte
+     do cartão — mapa, workflow, elementos e ajustes vão e voltam
+     exatamente como foram salvos. */
+  Object.keys(raw).forEach(function (k) { out[k] = raw[k]; });
+  Object.keys(base).forEach(function (k) { if (out[k] === undefined) out[k] = base[k]; });
   if (!Array.isArray(out.elements)) out.elements = [];
   out.elements = out.elements.filter(function (el) { return el && typeof el === "object" && el.kind; });
   out.elements.forEach(function (el) { if (!el.id) el.id = uid(); });
-  if (out.ref && (typeof out.ref !== "object" || typeof out.ref.w !== "number")) out.ref = null;
+  if (out.ref && typeof out.ref === "object") {
+    /* Enquadramento do mapa: aceita número ou texto numérico (arquivos
+       de outras versões) e preserva as demais chaves do ref. */
+    ["x", "y", "w", "h", "opacity"].forEach(function (k) {
+      if (out.ref[k] !== undefined && out.ref[k] !== null) out.ref[k] = Number(out.ref[k]);
+    });
+    if (!(out.ref.w > 0) || !(out.ref.h > 0)) out.ref = null;
+    else {
+      if (!isFinite(out.ref.x)) out.ref.x = 0;
+      if (!isFinite(out.ref.y)) out.ref.y = HEADER_H;
+      if (!isFinite(out.ref.opacity)) out.ref.opacity = 1;
+    }
+  } else if (out.ref) out.ref = null;
   if (!out.workflow || typeof out.workflow !== "object" || typeof out.workflow.stage !== "number") out.workflow = null;
   return out;
 }
@@ -1009,68 +1030,205 @@ function loadLibrary() {
     storageError = "Não foi possível ler a biblioteca salva neste navegador.";
   }
 }
-/* Imagem do cartão: data URL (print enviado pela pessoa) ou o mapa
-   inicial do Terr. 6, que acompanha o aplicativo em assets/. */
+/* Imagem do cartão: data URL (print enviado pela pessoa, ou mapa
+   embutido na biblioteca exportada) ou o mapa inicial que acompanha
+   o aplicativo em assets/. Aceita também os caminhos antigos dos
+   mapas iniciais e o mesmo arquivo citado só pelo nome, para uma
+   biblioteca salva em outra versão/aplicativo abrir com o mapa. */
+var SEED_MAP_BY_BASENAME = {};
+SEED_MAPS.forEach(function (url) { SEED_MAP_BY_BASENAME[url.split("/").pop()] = url; });
+SEED_MAP_BY_BASENAME["santa-vitoria-6.jpg"] = SANTA_VITORIA_6_MAP;
+SEED_MAP_BY_BASENAME["santa-vitoria-6-salmao.jpg"] = SANTA_VITORIA_6_MAP;
+SEED_MAP_BY_BASENAME["frades-8.png"] = FRADES_2_MAP;
+SEED_MAP_BY_BASENAME["frades-8-original.png"] = FRADES_2_MAP;
+SEED_MAP_BY_BASENAME["frades-8-cartao.png"] = FRADES_2_MAP;
 function validImageUrl(value) {
-  if (value === SANTA_VITORIA_6_MAP_OLD || value === SANTA_VITORIA_6_MAP_SALMAO) return SANTA_VITORIA_6_MAP;
-  if (value === FRADES_2_MAP_OLD8 || value === FRADES_2_MAP_OLD || value === FRADES_2_MAP_WIDE) return FRADES_2_MAP;
-  return typeof value === "string" &&
-    (value.indexOf("data:image/") === 0 || SEED_MAPS.indexOf(value) >= 0)
-    ? value : null;
+  if (typeof value !== "string") return null;
+  var v = value.trim();
+  if (!v) return null;
+  if (v === SANTA_VITORIA_6_MAP_OLD || v === SANTA_VITORIA_6_MAP_SALMAO) return SANTA_VITORIA_6_MAP;
+  if (v === FRADES_2_MAP_OLD8 || v === FRADES_2_MAP_OLD || v === FRADES_2_MAP_WIDE) return FRADES_2_MAP;
+  if (/^data:image\//i.test(v)) {
+    /* Data URL com espaços/quebras (arquivo editado ou copiado):
+       limpa só o miolo base64, sem tocar no tipo da imagem. */
+    var comma = v.indexOf(",");
+    if (comma > 0 && /;base64$/i.test(v.slice(0, comma))) {
+      v = v.slice(0, comma + 1) + v.slice(comma + 1).replace(/\s+/g, "");
+    }
+    return v;
+  }
+  if (SEED_MAPS.indexOf(v) >= 0) return v;
+  var base = v.split(/[?#]/)[0].split("/").pop();
+  return SEED_MAP_BY_BASENAME[base] || null;
 }
-function normalizeCard(raw) {
+var IMAGE_FIELDS = ["referenceDataUrl", "referenceOriginalDataUrl",
+  "referenceCleanDataUrl", "referenceCleanBaseDataUrl"];
+var IMAGE_MARKERS = {
+  "@mesma-imagem": "referenceDataUrl",
+  "@mesmo-original": "referenceOriginalDataUrl",
+  "@mesmo-limpo": "referenceCleanDataUrl",
+  "@mesma-base": "referenceCleanBaseDataUrl"
+};
+/* Cartões iniciais com mapa em imagem: serve para recuperar o mapa
+   quando o arquivo traz o enquadramento (data.ref.mapImage) mas a
+   imagem se perdeu no caminho — o cartão volta completo, com os
+   pontos/nomes do arquivo, sem duplicar nem trocar o desenho. */
+function seedMapInfo(card) {
+  var byKey = {
+    "terr-1": { url: SAO_MARCOS_1_MAP, ref: SAO_MARCOS_1_REF },
+    "terr-2": { url: FRADES_2_MAP, ref: FRADES_2_REF },
+    "terr-6": { url: SANTA_VITORIA_6_MAP, ref: { x: 0, y: HEADER_H, w: W, h: H - HEADER_H } },
+    "terr-7": { url: ESTANCIA_WOLF_7_MAP, ref: ESTANCIA_WOLF_7_REF }
+  };
+  if (card.seedKey && byKey[card.seedKey]) return byKey[card.seedKey];
+  var localityKey = String(card.locality || "").trim().toUpperCase()
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  var number = String(card.number || "");
+  if (number === "1" && localityKey.indexOf("SAO MARCOS") >= 0) return byKey["terr-1"];
+  if (number === "2" && localityKey === "FRADES") return byKey["terr-2"];
+  if (number === "6" && localityKey === "SANTA VITORIA") return byKey["terr-6"];
+  if (number === "7" && localityKey.indexOf("ESTANCIA WOLF") >= 0) return byKey["terr-7"];
+  return null;
+}
+function normalizeCard(raw, opts) {
   if (!raw || typeof raw !== "object") return null;
   var locality = String(raw.locality || (raw.data && raw.data.locality) || "");
   var number = String(raw.number || (raw.data && raw.data.number) || "");
-  /* Cópias iguais da mesma imagem são guardadas uma vez só no
-     navegador (marcadores abaixo) para não estourar o espaço do
-     localStorage; aqui elas voltam a apontar para a mesma imagem. */
-  var refUrl = validImageUrl(raw.referenceDataUrl);
-  var cleanUrl = raw.referenceCleanDataUrl === "@mesma-imagem" ? refUrl
-    : validImageUrl(raw.referenceCleanDataUrl);
-  function resolveCopy(value) {
-    if (value === "@mesma-imagem") return refUrl;
-    if (value === "@mesmo-limpo") return cleanUrl;
-    return validImageUrl(value);
+  /* Cópias iguais da mesma imagem são guardadas uma vez só (no
+     navegador e no arquivo exportado) com marcadores; aqui cada
+     marcador volta a apontar para a imagem cheia, venha ele em
+     qualquer um dos quatro campos. */
+  var images = {};
+  IMAGE_FIELDS.forEach(function (k) { images[k] = validImageUrl(raw[k]); });
+  for (var pass = 0; pass < 3; pass += 1) {
+    IMAGE_FIELDS.forEach(function (k) {
+      var target = IMAGE_MARKERS[raw[k]];
+      if (!images[k] && target && images[target]) images[k] = images[target];
+    });
   }
-  return fixSavedFradesCard({
-    id: String(raw.id || cardUid()),
-    seedKey: raw.seedKey ? String(raw.seedKey) : undefined,
-    locality: locality, number: number,
-    isExample: Boolean(raw.isExample),
-    data: normalizeData(raw.data, locality, number),
-    referenceDataUrl: refUrl,
-    referenceOriginalDataUrl: resolveCopy(raw.referenceOriginalDataUrl),
-    referenceCleanDataUrl: cleanUrl,
-    referenceCleanBaseDataUrl: resolveCopy(raw.referenceCleanBaseDataUrl),
-    updatedAt: raw.updatedAt || new Date().toISOString()
-  });
+  var data = normalizeData(raw.data, locality, number);
+  var card = {};
+  /* Preserva chaves extras do cartão vindas do arquivo. */
+  Object.keys(raw).forEach(function (k) { card[k] = raw[k]; });
+  card.id = String(raw.id || cardUid());
+  card.seedKey = raw.seedKey ? String(raw.seedKey) : undefined;
+  card.locality = locality;
+  card.number = number;
+  card.isExample = Boolean(raw.isExample);
+  card.data = data;
+  IMAGE_FIELDS.forEach(function (k) { card[k] = images[k]; });
+  card.updatedAt = raw.updatedAt || new Date().toISOString();
+  /* --- O mapa nunca some na importação/restauração --- */
+  var seedInfo = seedMapInfo(card);
+  var workflowStage = data.workflow && typeof data.workflow.stage === "number"
+    ? data.workflow.stage : 0;
+  if (!card.referenceDataUrl) {
+    /* A imagem final pode ter ficado só num dos campos de cópia. */
+    card.referenceDataUrl = card.referenceCleanDataUrl ||
+      card.referenceCleanBaseDataUrl || card.referenceOriginalDataUrl || null;
+  }
+  if (data.ref && !data.ref.mapImage && (seedInfo || workflowStage >= 4) &&
+      card.referenceDataUrl &&
+      (data.elements || []).every(function (el) { return el.kind === "ref" || el.kind === "label"; })) {
+    /* Cartão concluído só com pontos/nomes: a imagem É o mapa final,
+       mesmo se o arquivo veio sem a marca mapImage. */
+    data.ref.mapImage = true;
+    data.ref.opacity = 1;
+  }
+  if (!data.ref && card.referenceDataUrl && seedInfo) {
+    data.ref = { x: seedInfo.ref.x, y: seedInfo.ref.y, w: seedInfo.ref.w,
+      h: seedInfo.ref.h, opacity: 1, visible: true, mapImage: true };
+  }
+  if (data.ref && data.ref.mapImage && !card.referenceDataUrl && seedInfo) {
+    /* Enquadramento presente, imagem perdida: volta o mapa inicial
+       deste território (pontos/nomes do arquivo ficam como estão). */
+    IMAGE_FIELDS.forEach(function (k) { if (!card[k]) card[k] = seedInfo.url; });
+  }
+  if (opts && opts.fromImport) {
+    /* Restaurar/importar abre o cartão COMPLETO: mapa final visível
+       e pontos de referência aparecendo, mesmo se o arquivo foi
+       salvo com o mapa/pontos escondidos no editor de origem. */
+    if (data.ref && data.ref.mapImage) { data.ref.visible = true; data.ref.opacity = 1; }
+    if ((data.elements || []).some(function (el) { return el.kind === "ref"; })) {
+      data.showRefs = true;
+    }
+  }
+  return fixSavedFradesCard(card);
 }
-function libraryForStorage() {
+/* Cópia do cartão para guardar/exportar sem repetir a mesma imagem
+   grande quatro vezes: a primeira ocorrência vai cheia e as cópias
+   iguais viram marcadores (@mesma-imagem etc.), que a importação
+   resolve de volta. Na exportação, o mapa inicial em assets/ entra
+   embutido como data URL (quando já lido), para o arquivo abrir
+   completo em qualquer aplicativo, sem depender dos assets daqui. */
+function cardForFile(card, embedSeedMaps) {
+  var c = {};
+  Object.keys(card).forEach(function (k) { c[k] = card[k]; });
+  if (embedSeedMaps && typeof seedMapDataUrls !== "undefined") {
+    IMAGE_FIELDS.forEach(function (k) {
+      if (c[k] && seedMapDataUrls[c[k]]) c[k] = seedMapDataUrls[c[k]];
+    });
+  }
+  var seen = {};
+  IMAGE_FIELDS.forEach(function (k) {
+    var v = c[k];
+    if (!v || typeof v !== "string" || v.indexOf("data:image/") !== 0) return;
+    if (seen[v]) {
+      c[k] = { referenceDataUrl: "@mesma-imagem",
+        referenceOriginalDataUrl: "@mesmo-original",
+        referenceCleanDataUrl: "@mesmo-limpo",
+        referenceCleanBaseDataUrl: "@mesma-base" }[seen[v]];
+    } else seen[v] = k;
+  });
+  return c;
+}
+function libraryForStorage(slimLevel) {
   var copy = {};
   Object.keys(library).forEach(function (k) { copy[k] = library[k]; });
   copy.cards = library.cards.map(function (card) {
-    var c = {};
-    Object.keys(card).forEach(function (k) { c[k] = card[k]; });
-    ["referenceOriginalDataUrl", "referenceCleanDataUrl", "referenceCleanBaseDataUrl"].forEach(function (k) {
-      var v = c[k];
-      if (!v || typeof v !== "string" || v.indexOf("data:image/") !== 0) return;
-      if (v === c.referenceDataUrl) c[k] = "@mesma-imagem";
-      else if (k !== "referenceCleanDataUrl" && v === c.referenceCleanDataUrl) c[k] = "@mesmo-limpo";
-    });
+    var c = cardForFile(card, false);
+    if (slimLevel >= 1) {
+      /* Sem espaço no navegador: guarda o mapa final e o limpo, e as
+         cópias de origem/base apontam para eles. O cartão continua
+         completo na biblioteca, no editor, no PNG e na folha A4. */
+      if (typeof c.referenceOriginalDataUrl === "string" &&
+          c.referenceOriginalDataUrl.indexOf("data:image/") === 0) {
+        c.referenceOriginalDataUrl = c.referenceCleanDataUrl &&
+          c.referenceCleanDataUrl.indexOf("data:image/") === 0
+          ? "@mesmo-limpo" : "@mesma-imagem";
+      }
+      if (typeof c.referenceCleanBaseDataUrl === "string" &&
+          c.referenceCleanBaseDataUrl.indexOf("data:image/") === 0) {
+        c.referenceCleanBaseDataUrl = c.referenceCleanDataUrl &&
+          c.referenceCleanDataUrl.indexOf("data:image/") === 0
+          ? "@mesmo-limpo" : "@mesma-imagem";
+      }
+    }
+    if (slimLevel >= 2 && typeof c.referenceCleanDataUrl === "string" &&
+        c.referenceCleanDataUrl.indexOf("data:image/") === 0 &&
+        typeof c.referenceDataUrl === "string" &&
+        c.referenceDataUrl.indexOf("data:image/") === 0) {
+      c.referenceCleanDataUrl = "@mesma-imagem";
+      if (c.referenceOriginalDataUrl === "@mesmo-limpo") c.referenceOriginalDataUrl = "@mesma-imagem";
+      if (c.referenceCleanBaseDataUrl === "@mesmo-limpo") c.referenceCleanBaseDataUrl = "@mesma-imagem";
+    }
     return c;
   });
   return copy;
 }
 function persistLibrary() {
-  try {
-    localStorage.setItem(LS_KEY, JSON.stringify(libraryForStorage()));
-    storageError = "";
-    return true;
-  } catch (e) {
-    storageError = "O navegador ficou sem espaço para salvar neste aparelho. Exporte a biblioteca (JSON) como cópia de segurança e remova imagens de referência grandes de cartões antigos; depois importe a imagem de novo.";
-    return false;
+  for (var slim = 0; slim <= 2; slim += 1) {
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify(libraryForStorage(slim)));
+      storageError = slim === 0 ? "" :
+        "O navegador ficou sem espaço para guardar todas as cópias das imagens neste aparelho, " +
+        "então os mapas finais foram guardados sem as cópias de origem. Os cartões seguem completos; " +
+        "salve a biblioteca no Drive ou exporte o JSON como cópia de segurança completa.";
+      return true;
+    } catch (e) { /* tenta a cópia mais leve seguinte */ }
   }
+  storageError = "O navegador ficou sem espaço para salvar neste aparelho. Exporte a biblioteca (JSON) como cópia de segurança e remova imagens de referência grandes de cartões antigos; depois importe a imagem de novo.";
+  return false;
 }
 function saveLibrary(markDirty) {
   if (markDirty !== false) library.dirty = true;
@@ -1109,18 +1267,50 @@ function fileSlug(text) {
   return String(text || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()
     .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "territorio";
 }
-function libraryExportFile() {
+/* Nome de cada biblioteca salva/baixada — sempre um arquivo NOVO,
+   sem sobrescrever os anteriores:
+   biblioteca-<sequência>-territorios-<dd>-<mm>-<aa>.json
+   (ex.: biblioteca-3-territorios-23-12-26.json). A sequência é a
+   maior já existente na pasta Bibliotecas do Drive + 1 (consultada
+   pela ponte ao salvar/restaurar); o contador guardado neste
+   aparelho acompanha essa sequência para baixar no dispositivo sem
+   repetir número. */
+var LIBRARY_SEQ_KEY = "cartoes-territorio-biblioteca-sequencia-v1";
+function libraryFilenameForSeq(seq, date) {
+  var d = date || new Date();
+  function pad(n) { return String(n).padStart(2, "0"); }
+  return "biblioteca-" + seq + "-territorios-" + pad(d.getDate()) + "-" +
+    pad(d.getMonth() + 1) + "-" + pad(d.getFullYear() % 100) + ".json";
+}
+function librarySeqFromName(name) {
+  var match = String(name || "").match(/^biblioteca-(\d+)-territorios-/i);
+  return match ? parseInt(match[1], 10) : 0;
+}
+function getLocalLibrarySeq() {
+  try {
+    var n = parseInt(localStorage.getItem(LIBRARY_SEQ_KEY) || "0", 10);
+    return isFinite(n) && n > 0 ? n : 0;
+  } catch (e) { return 0; }
+}
+function setLocalLibrarySeq(seq) {
+  try {
+    if (seq > getLocalLibrarySeq()) localStorage.setItem(LIBRARY_SEQ_KEY, String(seq));
+  } catch (e) { /* sem guardar, a próxima consulta ao Drive acerta */ }
+}
+function nextLocalLibraryFilename() {
+  var seq = getLocalLibrarySeq() + 1;
+  setLocalLibrarySeq(seq);
+  return libraryFilenameForSeq(seq);
+}
+function libraryExportFile(filename) {
   var payload = {
-    app: "cartoes-de-territorio-externo", version: 1,
-    exportedAt: new Date().toISOString(), cards: library.cards
+    app: "cartoes-de-territorio-externo", version: 2,
+    exportedAt: new Date().toISOString(),
+    cards: library.cards.map(function (card) { return cardForFile(card, true); })
   };
-  var d = new Date();
-  var stamp = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" +
-    String(d.getDate()).padStart(2, "0") + "-" +
-    String(d.getHours()).padStart(2, "0") + String(d.getMinutes()).padStart(2, "0");
   return {
     blob: new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }),
-    filename: "cartoes-de-territorio-biblioteca-" + stamp + ".json",
+    filename: filename || nextLocalLibraryFilename(),
     exportedAt: payload.exportedAt
   };
 }
@@ -1129,11 +1319,21 @@ function markLibraryExported(exportedAt) {
   library.exportedAt = exportedAt;
   persistLibrary();
 }
+/* Antes de gerar o arquivo, garante os mapas iniciais lidos para
+   embutir no JSON: a biblioteca exportada abre completa (com os
+   mapas) em qualquer aparelho/aplicativo. */
+function prepareLibraryFile(filename) {
+  var loads = (typeof SEED_MAPS !== "undefined" ? SEED_MAPS : []).map(function (url) {
+    return typeof preloadSeedMap === "function" ? preloadSeedMap(url) : Promise.resolve(null);
+  });
+  return Promise.all(loads).then(function () { return libraryExportFile(filename); });
+}
 function exportLibrary() {
-  var file = libraryExportFile();
-  downloadBlob(file.blob, file.filename);
-  markLibraryExported(file.exportedAt);
-  return file;
+  return prepareLibraryFile().then(function (file) {
+    downloadBlob(file.blob, file.filename);
+    markLibraryExported(file.exportedAt);
+    return file;
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1151,6 +1351,9 @@ function exportLibrary() {
 /* ------------------------------------------------------------------ */
 var DRIVE_BRIDGE_URL = "https://script.google.com/macros/s/AKfycbwGB33QWpA9cwZPmB82Tf_iavhw0vhZXMCo0ToNUYg61J59y2t2kNNvdwP9kLgeumXK_w/exec";
 var DRIVE_CODE_KEY = "cartoes-territorio-drive-codigo-v1";
+/* Nome antigo (arquivo único, sobrescrito a cada salvamento): continua
+   aparecendo na lista de restauração para recuperar cópias antigas.
+   Os salvamentos novos usam biblioteca-<sequência>-territorios-<dd>-<mm>-<aa>.json. */
 var DRIVE_LIBRARY_FILENAME = "biblioteca-cartoes-territorio.json";
 /* Normaliza o código digitado: espaços e hífens (que o teclado do
    celular pode inserir) são removidos e minúsculas viram maiúsculas,
@@ -1355,59 +1558,21 @@ function shareFile(blob, filename, title, text) {
   }
   return navigator.share({ files: [file], title: title, text: text });
 }
-/* Salvar a biblioteca direto no Drive (pasta Bibliotecas), com nome
-   fixo: salvar de novo atualiza o mesmo arquivo, mantendo o link.
-   Só marca como exportada depois da confirmação da ponte. */
-function saveLibraryToDrive() {
-  var file = libraryExportFile();
-  return sendFileToDrive("bibliotecas", DRIVE_LIBRARY_FILENAME, file.blob).then(function (result) {
-    markLibraryExported(file.exportedAt);
-    return result;
-  });
-}
-function shareLibraryFile() {
-  var file = libraryExportFile();
-  return shareFile(file.blob, file.filename,
-    "Biblioteca de cartões de território",
-    "Salvar na pasta Territórios > Bibliotecas do Google Drive: " + file.filename)
-    .then(function () {
-      markLibraryExported(file.exportedAt);
-      return file;
-    });
-}
-function parseImportedLibrary(text) {
-  var parsed = JSON.parse(String(text || "").replace(/^\uFEFF/, ""));
-  var list = Array.isArray(parsed) ? parsed : parsed && parsed.cards;
-  if (!Array.isArray(list)) throw new Error("formato");
-  var cards = dedupeFradesSeedCards(list.map(normalizeCard).filter(Boolean));
-  if (cards.length === 0) throw new Error("vazia");
-  return cards;
-}
-/* Restaurar a biblioteca direto do Drive pela mesma ponte: POST
-   {codigo, acao:"baixar", pasta:"bibliotecas",
-   nome:"biblioteca-cartoes-territorio.json"} responde
-   {ok:true,nome,id,url,pasta,base64} ou {ok:false,erro}. O conteúdo
-   é decodificado em UTF-8 e validado com parseImportedLibrary()
-   antes de qualquer confirmação — nada é alterado neste aparelho
-   até a pessoa escolher Substituir ou Adicionar. */
-function base64ToUtf8Text(base64) {
-  var binary = atob(String(base64 || "").replace(/\s+/g, ""));
-  var bytes = new Uint8Array(binary.length);
-  for (var i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  if (typeof TextDecoder !== "undefined") return new TextDecoder("utf-8").decode(bytes);
-  return decodeURIComponent(escape(binary));
-}
-function downloadLibraryFromDrive() {
+/* Ponte genérica: POST text/plain com JSON e o código de envio;
+   só resolve com {ok:true,...}. Código recusado apaga o código
+   guardado, para pedir de novo. */
+function driveBridgePost(payload, failVerb) {
   var codigo = getDriveCode();
   if (!codigo) {
     return Promise.reject(driveBridgeError(
-      "Falta o código de envio do Drive. Digite o código no painel Google Drive para restaurar a biblioteca.",
+      "Falta o código de envio do Drive. Digite o código no painel Google Drive para continuar.",
       { codeMissing: true }));
   }
+  payload.codigo = codigo;
   return fetch(DRIVE_BRIDGE_URL, {
     method: "POST",
     headers: { "Content-Type": "text/plain;charset=utf-8" },
-    body: JSON.stringify({ codigo: codigo, acao: "baixar", pasta: "bibliotecas", nome: DRIVE_LIBRARY_FILENAME })
+    body: JSON.stringify(payload)
   }).then(function (response) {
     return response.text().then(function (text) {
       var data = null;
@@ -1418,45 +1583,149 @@ function downloadLibraryFromDrive() {
           clearDriveCode();
           throw driveBridgeError(
             "O código de envio foi recusado pelo Drive e foi apagado deste aparelho. " +
-            "Confira o código e digite de novo para restaurar.", { codeRejected: true });
+            "Confira o código e digite de novo.", { codeRejected: true });
         }
         throw driveBridgeError(erro
-          ? "O Drive não baixou a biblioteca: " + erro + " Nada foi alterado neste aparelho."
-          : "O Drive não confirmou o download da biblioteca (resposta inesperada). Nada foi alterado neste aparelho; tente de novo.");
+          ? "O Drive não " + failVerb + ": " + erro
+          : "O Drive não confirmou (resposta inesperada). Tente de novo.");
       }
+      return data;
+    });
+  }).catch(function (err) {
+    if (err && (err.codeMissing || err.codeRejected)) throw err;
+    if (err instanceof TypeError) {
+      throw driveBridgeError("Não consegui falar com o Drive. Confira a internet do aparelho e tente de novo.");
+    }
+    throw err;
+  });
+}
+/* Lista os arquivos da pasta Bibliotecas pela ponte
+   (acao:"listar" -> arquivos[{nome,id,url,tamanho,modificadoEm}]),
+   só as bibliotecas JSON — inclusive as antigas de nome único e as
+   cópias de antes de restaurar — da mais recente para a mais antiga.
+   Também sincroniza o contador local com a maior sequência da pasta. */
+function isLibraryFilename(name) {
+  return /^biblioteca-\d+-territorios-\d{2}-\d{2}-\d{2}\.json$/i.test(name) ||
+    name === DRIVE_LIBRARY_FILENAME ||
+    /^biblioteca-antes-restaurar-.*\.json$/i.test(name) ||
+    /^cartoes-de-territorio-biblioteca-.*\.json$/i.test(name);
+}
+function listLibraryFilesFromDrive() {
+  return driveBridgePost({ acao: "listar", pasta: "bibliotecas" }, "listou as bibliotecas")
+    .then(function (data) {
+      var files = (Array.isArray(data.arquivos) ? data.arquivos : [])
+        .filter(function (f) { return f && isLibraryFilename(String(f.nome || "")); })
+        .map(function (f) {
+          return {
+            nome: String(f.nome), id: f.id || "", url: f.url || "",
+            tamanho: typeof f.tamanho === "number" ? f.tamanho : null,
+            modificadoEm: f.modificadoEm || f.modificado || f.data || null,
+            sequencia: librarySeqFromName(f.nome)
+          };
+        })
+        .sort(function (a, b) {
+          var byDate = String(b.modificadoEm || "").localeCompare(String(a.modificadoEm || ""));
+          if (byDate) return byDate;
+          return b.sequencia - a.sequencia;
+        });
+      files.forEach(function (f) { setLocalLibrarySeq(f.sequencia); });
+      return files;
+    });
+}
+/* Próximo nome novo na pasta: maior sequência existente + 1 (sem
+   repetir a do contador local). Se a listagem falhar por outro
+   motivo que não o código, usa o contador local — a data no nome
+   evita sobrescrever arquivo de outro dia. */
+function nextDriveLibraryFilename() {
+  return listLibraryFilesFromDrive().then(function (files) {
+    var maxSeq = getLocalLibrarySeq();
+    files.forEach(function (f) { if (f.sequencia > maxSeq) maxSeq = f.sequencia; });
+    var seq = maxSeq + 1;
+    setLocalLibrarySeq(seq);
+    return libraryFilenameForSeq(seq);
+  }).catch(function (err) {
+    if (err && (err.codeMissing || err.codeRejected)) throw err;
+    return nextLocalLibraryFilename();
+  });
+}
+/* Salvar a biblioteca direto no Drive (pasta Bibliotecas), sempre
+   como arquivo NOVO no padrão biblioteca-<sequência>-territorios-
+   <dd>-<mm>-<aa>.json — as cópias anteriores ficam guardadas.
+   Só marca como exportada depois da confirmação da ponte. */
+function saveLibraryToDrive() {
+  return nextDriveLibraryFilename().then(function (filename) {
+    return prepareLibraryFile(filename).then(function (file) {
+      return sendFileToDrive("bibliotecas", filename, file.blob).then(function (result) {
+        markLibraryExported(file.exportedAt);
+        result.filename = filename;
+        return result;
+      });
+    });
+  });
+}
+function shareLibraryFile() {
+  return prepareLibraryFile().then(function (file) {
+    return shareFile(file.blob, file.filename,
+      "Biblioteca de cartões de território",
+      "Salvar na pasta Territórios > Bibliotecas do Google Drive: " + file.filename)
+      .then(function () {
+        markLibraryExported(file.exportedAt);
+        return file;
+      });
+  });
+}
+function parseImportedLibrary(text) {
+  var parsed = JSON.parse(String(text || "").replace(/^\uFEFF/, ""));
+  var list = Array.isArray(parsed) ? parsed : parsed && parsed.cards;
+  if (!Array.isArray(list)) throw new Error("formato");
+  var cards = dedupeFradesSeedCards(list.map(function (raw) {
+    return normalizeCard(raw, { fromImport: true });
+  }).filter(Boolean));
+  if (cards.length === 0) throw new Error("vazia");
+  return cards;
+}
+/* Restaurar uma biblioteca do Drive pela mesma ponte: POST
+   {codigo, acao:"baixar", pasta:"bibliotecas", nome:<escolhido>}
+   responde {ok:true,nome,id,url,pasta,base64} ou {ok:false,erro}.
+   O conteúdo é decodificado em UTF-8 e validado com
+   parseImportedLibrary() antes de qualquer confirmação — nada é
+   alterado neste aparelho até a pessoa escolher os cartões. */
+function base64ToUtf8Text(base64) {
+  var binary = atob(String(base64 || "").replace(/\s+/g, ""));
+  var bytes = new Uint8Array(binary.length);
+  for (var i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  if (typeof TextDecoder !== "undefined") return new TextDecoder("utf-8").decode(bytes);
+  return decodeURIComponent(escape(binary));
+}
+function downloadLibraryFromDrive(nome) {
+  var filename = String(nome || DRIVE_LIBRARY_FILENAME);
+  return driveBridgePost(
+    { acao: "baixar", pasta: "bibliotecas", nome: filename }, "baixou a biblioteca")
+    .then(function (data) {
       if (!data.base64) {
-        throw driveBridgeError("O arquivo " + DRIVE_LIBRARY_FILENAME + " baixado do Drive veio vazio. Nada foi alterado neste aparelho.");
+        throw driveBridgeError("O arquivo " + filename + " baixado do Drive veio vazio. Nada foi alterado neste aparelho.");
       }
       var cards;
       try {
         cards = parseImportedLibrary(base64ToUtf8Text(data.base64));
       } catch (e) {
-        throw driveBridgeError("O arquivo " + DRIVE_LIBRARY_FILENAME + " da pasta Bibliotecas não é uma biblioteca válida de cartões. Nada foi alterado neste aparelho.");
+        throw driveBridgeError("O arquivo " + filename + " da pasta Bibliotecas não é uma biblioteca válida de cartões. Nada foi alterado neste aparelho.");
       }
-      return { cards: cards, nome: data.nome || DRIVE_LIBRARY_FILENAME, url: data.url || "" };
+      return { cards: cards, nome: data.nome || filename, url: data.url || "" };
     });
-  }).catch(function (err) {
-    if (err && (err.codeMissing || err.codeRejected)) throw err;
-    if (err instanceof TypeError) {
-      throw driveBridgeError("Não consegui falar com o Drive. Confira a internet do aparelho e tente de novo — nada foi alterado neste aparelho.");
-    }
-    throw err;
-  });
 }
-/* Antes de substituir a biblioteca atual pela do Drive, a atual é
-   guardada na pasta Bibliotecas com nome datado, para dar para
-   voltar atrás. Se esse backup falhar, a substituição não acontece. */
-function libraryBackupFilename(date) {
-  var d = date || new Date();
-  function pad(n) { return String(n).padStart(2, "0"); }
-  return "biblioteca-antes-restaurar-" + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) +
-    "-" + pad(d.getHours()) + pad(d.getMinutes()) + ".json";
-}
+/* Antes de substituir cartões pela restauração, a biblioteca atual
+   é guardada na pasta Bibliotecas como arquivo novo, no mesmo
+   padrão biblioteca-<sequência>-territorios-<dd>-<mm>-<aa>.json,
+   para dar para voltar atrás. Se esse backup falhar, a substituição
+   não acontece. */
 function backupCurrentLibraryToDrive() {
-  var nome = libraryBackupFilename();
-  var file = libraryExportFile();
-  return sendFileToDrive("bibliotecas", nome, file.blob).then(function (result) {
-    return result.nome || nome;
+  return nextDriveLibraryFilename().then(function (filename) {
+    return prepareLibraryFile(filename).then(function (file) {
+      return sendFileToDrive("bibliotecas", filename, file.blob).then(function (result) {
+        return result.nome || filename;
+      });
+    });
   });
 }
 
@@ -1505,7 +1774,8 @@ function cardSvg(data, opts) {
   clipSeq += 1;
   var clipId = "clip-" + clipSeq;
   var out = [];
-  out.push('<svg viewBox="' + esc(opts.viewBox || ("0 0 " + W + " " + H)) + '" xmlns="http://www.w3.org/2000/svg"' +
+  out.push('<svg viewBox="' + esc(opts.viewBox || ("0 0 " + W + " " + H)) +
+    '" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"' +
     (opts.decorative ? ' aria-hidden="true"' : ' role="img" aria-label="Cartão ' + esc(data.locality) + ", território " + esc(data.number) + '"') +
     ' style="display:block;width:100%;height:auto;' + (interactive ? "touch-action:none;" : "") +
     'user-select:none;-webkit-user-select:none">');
@@ -1521,6 +1791,7 @@ function cardSvg(data, opts) {
   if (opts.referenceUrl && data.ref && data.ref.visible && (interactive || data.ref.mapImage)) {
     out.push('<g clip-path="url(#' + clipId + ')"' + (data.ref.mapImage ? "" : ' data-hide-export="1"') +
       '><image href="' + esc(resolveReferenceUrl(opts.referenceUrl)) +
+      '" xlink:href="' + esc(resolveReferenceUrl(opts.referenceUrl)) +
       '" x="' + data.ref.x + '" y="' + data.ref.y + '" width="' + data.ref.w + '" height="' + data.ref.h +
       '" opacity="' + (data.ref.mapImage ? 1 : data.ref.opacity) + '" preserveAspectRatio="none" data-part="reference" data-id="__reference"' +
       (interactive ? ' style="cursor:move"' : "") + "/></g>");
@@ -2990,8 +3261,9 @@ function drivePanelHtml() {
     "</div>" +
     '<p class="small dim" style="margin:0.75rem 0 0">Os botões <strong>Salvar no Drive</strong> gravam ' +
     "<strong>direto nas pastas</strong>, sem baixar no dispositivo: a imagem do cartão no padrão " +
-    "<strong>número-cartao-localidade.png</strong> (ex.: 2-cartao-frades.png) e a biblioteca como " +
-    "<strong>biblioteca-cartoes-territorio.json</strong>. Salvar de novo atualiza o mesmo arquivo na pasta. " +
+    "<strong>número-cartao-localidade.png</strong> (ex.: 2-cartao-frades.png) e cada biblioteca como um " +
+    "<strong>arquivo novo</strong> no padrão <strong>biblioteca-sequência-territorios-dia-mês-ano.json</strong> " +
+    "(ex.: biblioteca-3-territorios-23-12-26.json) — salvar de novo cria o próximo número, sem apagar as cópias anteriores. " +
     "Na primeira vez, o aplicativo pede o <strong>código de envio</strong> aqui no painel; ele fica guardado " +
     "só neste aparelho.</p>" +
     driveCodeBoxHtml("drive") +
@@ -3000,10 +3272,10 @@ function drivePanelHtml() {
     '<button type="button" class="btn btn-accent-outline" id="drive-restore-library">⬆ Restaurar biblioteca do Drive</button>' +
     "</div>" +
     '<p class="small dim" style="margin:0.75rem 0 0">Se a biblioteca deste aparelho danificar ou sumir, ' +
-    "<strong>Restaurar biblioteca do Drive</strong> baixa o conjunto salvo (<strong>biblioteca-cartoes-territorio.json</strong>, " +
-    "pasta Bibliotecas) e mostra os cartões para você confirmar antes de abrir. Ao substituir, a biblioteca atual deste " +
-    "aparelho é guardada antes no Drive como <strong>biblioteca-antes-restaurar-AAAAMMDD-HHMM.json</strong>; " +
-    "se essa cópia falhar, nada é substituído.</p>" +
+    "<strong>Restaurar biblioteca do Drive</strong> lista as bibliotecas salvas na pasta Bibliotecas para você " +
+    "<strong>escolher qual carregar</strong> e, dentro dela, <strong>quais cartões restaurar</strong> (um, vários ou todos). " +
+    "Antes de substituir qualquer cartão, a biblioteca atual deste aparelho é guardada no Drive como um arquivo novo " +
+    "no mesmo padrão <strong>biblioteca-sequência-territorios-dia-mês-ano.json</strong>; se essa cópia falhar, nada é substituído.</p>" +
     '<div id="drive-restore-confirm"></div>' +
     '<div id="drive-status" aria-live="polite"></div>' +
     '<p class="small dim" style="margin:0.75rem 0 0">Para guardar a <strong>imagem de um cartão</strong>, use ' +
@@ -3053,27 +3325,31 @@ function wireDrivePanel() {
   }
   if (saveBtn) saveBtn.addEventListener("click", attemptSaveLibrary);
   var restoreBtn = $("#drive-restore-library");
-  function attemptRestoreLibrary() {
-    if (!restoreBtn || restoreBtn.disabled) return;
-    if (!getDriveCode()) {
-      showStatus('<p role="status" class="notice">Para restaurar direto do Drive, digite o ' +
-        "<strong>código de envio</strong> no campo acima. Ele fica guardado só neste aparelho " +
-        "e a biblioteca é baixada em seguida.</p>");
-      requestDriveCode(attemptRestoreLibrary, "restaurar do Drive");
-      return;
+  function formatLibraryFileMeta(file) {
+    var parts = [];
+    if (file.modificadoEm) {
+      var when = new Date(file.modificadoEm);
+      if (!isNaN(when.getTime())) parts.push("salva em " + when.toLocaleString("pt-BR"));
     }
-    var label = restoreBtn.textContent;
-    restoreBtn.disabled = true;
-    restoreBtn.textContent = "Baixando do Drive…";
-    showStatus('<p role="status" class="notice">Baixando a biblioteca do Drive (pasta Bibliotecas)…</p>');
-    downloadLibraryFromDrive().then(function (result) {
+    if (typeof file.tamanho === "number" && file.tamanho > 0) {
+      parts.push(file.tamanho >= 1024 * 1024
+        ? (file.tamanho / (1024 * 1024)).toFixed(2).replace(".", ",") + " MB"
+        : Math.max(1, Math.round(file.tamanho / 1024)) + " KB");
+    }
+    return parts.join(" · ");
+  }
+  function loadChosenLibrary(nome) {
+    showStatus('<p role="status" class="notice">Baixando <strong>' + esc(nome) +
+      "</strong> da pasta Bibliotecas…</p>");
+    return downloadLibraryFromDrive(nome).then(function (result) {
       showStatus('<p role="status" class="notice">Biblioteca baixada do Drive ✓ <strong>' +
         esc(result.nome) + "</strong> com " + result.cards.length +
         (result.cards.length === 1 ? " cartão" : " cartões") +
-        ". Confira a lista e escolha como abrir — nada foi alterado ainda.</p>");
+        ". Marque os cartões que quer restaurar — nada foi alterado ainda.</p>");
       showImportConfirmation(result.cards, {
         container: $("#drive-restore-confirm"),
         source: "drive",
+        filename: result.nome,
         backupBeforeReplace: true,
         onCancel: function () {
           showStatus('<p role="status" class="notice">Restauração cancelada; a biblioteca atual deste aparelho não foi alterada.</p>');
@@ -3081,7 +3357,119 @@ function wireDrivePanel() {
       });
     }).catch(function (err) {
       showStatus(driveErrorHtml(err));
-      if (err && (err.codeMissing || err.codeRejected)) requestDriveCode(attemptRestoreLibrary, "restaurar do Drive");
+      if (err && (err.codeMissing || err.codeRejected)) {
+        requestDriveCode(function () { loadChosenLibrary(nome); }, "restaurar do Drive");
+      }
+    });
+  }
+  /* Restaurar: primeiro LISTA as bibliotecas da pasta Bibliotecas
+     (nome, data e tamanho, com busca) para a pessoa escolher qual
+     carregar — inclusive as antigas de nome único. */
+  function showLibraryPicker(files) {
+    var box = $("#drive-restore-confirm");
+    if (!box) return;
+    if (!files.length) {
+      box.innerHTML = '<div class="dirty-banner" role="group" aria-label="Nenhuma biblioteca no Drive">' +
+        "<strong>Nenhuma biblioteca encontrada</strong> na pasta Bibliotecas do Drive. " +
+        "Salve uma com <strong>Salvar biblioteca no Drive (JSON)</strong> e ela aparece aqui para restaurar depois." +
+        '<div class="row" style="margin-top:0.6rem">' +
+        '<button type="button" class="btn btn-outline" data-picker-cancel>Fechar</button></div></div>';
+    } else {
+      box.innerHTML =
+        '<div class="dirty-banner" role="group" aria-label="Escolher biblioteca do Drive para restaurar">' +
+        "<strong>Qual biblioteca você quer carregar?</strong> " +
+        files.length + (files.length === 1 ? " arquivo" : " arquivos") +
+        " na pasta Bibliotecas, do mais recente para o mais antigo:" +
+        '<label class="field" style="margin-top:0.6rem">Buscar biblioteca' +
+        '<input type="search" data-picker-search placeholder="Ex.: biblioteca-3 ou 23-12" ' +
+        'aria-label="Buscar biblioteca pelo nome ou data" /></label>' +
+        '<ul class="restore-list" data-picker-list>' +
+        files.map(function (file, i) {
+          var meta = formatLibraryFileMeta(file);
+          return '<li class="restore-item" data-picker-item="' + esc(file.nome.toLowerCase()) + '">' +
+            '<span class="restore-meta"><strong>' + esc(file.nome) + "</strong>" +
+            (meta ? '<br /><span class="tiny dim">' + esc(meta) + "</span>" : "") + "</span>" +
+            '<button type="button" class="btn btn-primary" data-picker-load="' + i +
+            '" aria-label="Carregar a biblioteca ' + esc(file.nome) + '">Carregar</button></li>';
+        }).join("") +
+        "</ul>" +
+        '<p class="small hidden" data-picker-empty style="margin:0.6rem 0 0">Nenhuma biblioteca com esse nome/data.</p>' +
+        '<div class="row" style="margin-top:0.6rem">' +
+        '<button type="button" class="btn btn-outline" data-picker-cancel>Cancelar</button></div>' +
+        "</div>";
+      var search = box.querySelector("[data-picker-search]");
+      if (search) search.addEventListener("input", function () {
+        var term = search.value.trim().toLowerCase();
+        var visible = 0;
+        $all("[data-picker-item]", box).forEach(function (item) {
+          var show = !term || item.getAttribute("data-picker-item").indexOf(term) >= 0;
+          item.classList.toggle("hidden", !show);
+          if (show) visible += 1;
+        });
+        var empty = box.querySelector("[data-picker-empty]");
+        if (empty) empty.classList.toggle("hidden", visible > 0);
+      });
+      $all("[data-picker-load]", box).forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var file = files[Number(btn.getAttribute("data-picker-load"))];
+          if (!file || btn.disabled) return;
+          btn.disabled = true;
+          btn.textContent = "Baixando…";
+          loadChosenLibrary(file.nome).then(function () {
+            btn.disabled = false;
+            btn.textContent = "Carregar";
+          });
+        });
+      });
+    }
+    var cancel = box.querySelector("[data-picker-cancel]");
+    if (cancel) cancel.addEventListener("click", function () {
+      box.innerHTML = "";
+      showStatus('<p role="status" class="notice">Restauração cancelada; a biblioteca atual deste aparelho não foi alterada.</p>');
+    });
+    box.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+  function attemptRestoreLibrary() {
+    if (!restoreBtn || restoreBtn.disabled) return;
+    if (!getDriveCode()) {
+      showStatus('<p role="status" class="notice">Para restaurar direto do Drive, digite o ' +
+        "<strong>código de envio</strong> no campo acima. Ele fica guardado só neste aparelho " +
+        "e as bibliotecas salvas são listadas em seguida.</p>");
+      requestDriveCode(attemptRestoreLibrary, "restaurar do Drive");
+      return;
+    }
+    var label = restoreBtn.textContent;
+    restoreBtn.disabled = true;
+    restoreBtn.textContent = "Listando bibliotecas…";
+    showStatus('<p role="status" class="notice">Buscando as bibliotecas salvas na pasta Bibliotecas…</p>');
+    listLibraryFilesFromDrive().then(function (files) {
+      showStatus('<p role="status" class="notice">' + files.length +
+        (files.length === 1 ? " biblioteca encontrada" : " bibliotecas encontradas") +
+        " na pasta Bibliotecas. Escolha qual carregar — nada foi alterado ainda.</p>");
+      showLibraryPicker(files);
+    }).catch(function (err) {
+      if (err && (err.codeMissing || err.codeRejected)) {
+        showStatus(driveErrorHtml(err));
+        requestDriveCode(attemptRestoreLibrary, "restaurar do Drive");
+        return;
+      }
+      /* Ponte antiga, sem listar: oferece o arquivo de nome único. */
+      showStatus('<p role="alert" class="notice notice-warn">Não consegui listar as bibliotecas da pasta (' +
+        esc(err && err.message ? err.message : "erro inesperado") +
+        '). Você ainda pode tentar o arquivo antigo <strong>' + esc(DRIVE_LIBRARY_FILENAME) + "</strong>.</p>");
+      var box = $("#drive-restore-confirm");
+      if (box) {
+        box.innerHTML = '<div class="row" style="margin-top:0.6rem">' +
+          '<button type="button" class="btn btn-primary" data-picker-legacy>Carregar ' +
+          esc(DRIVE_LIBRARY_FILENAME) + "</button>" +
+          '<button type="button" class="btn btn-outline" data-picker-cancel>Cancelar</button></div>';
+        var legacy = box.querySelector("[data-picker-legacy]");
+        if (legacy) legacy.addEventListener("click", function () {
+          loadChosenLibrary(DRIVE_LIBRARY_FILENAME);
+        });
+        var cancel = box.querySelector("[data-picker-cancel]");
+        if (cancel) cancel.addEventListener("click", function () { box.innerHTML = ""; });
+      }
     }).then(function () {
       restoreBtn.disabled = false;
       restoreBtn.textContent = label;
@@ -3091,15 +3479,15 @@ function wireDrivePanel() {
   var downloadBtn = $("#drive-download-library");
   if (downloadBtn) downloadBtn.addEventListener("click", function () {
     if (downloadBtn.disabled) return;
-    try {
-      var file = exportLibrary();
+    downloadBtn.disabled = true;
+    exportLibrary().then(function (file) {
       clearDirtyBanner();
       showStatus('<p role="status" class="notice">Biblioteca baixada neste dispositivo: <strong>' +
         esc(file.filename) + "</strong>. Isso não grava no Drive; para gravar direto, use " +
         "<strong>Salvar biblioteca no Drive (JSON)</strong>.</p>");
-    } catch (e) {
+    }).catch(function () {
       showStatus('<p role="alert" class="notice notice-warn">Não foi possível gerar o arquivo da biblioteca.</p>');
-    }
+    }).then(function () { downloadBtn.disabled = false; });
   });
   var shareBtn = $("#drive-share-library");
   if (shareBtn) shareBtn.addEventListener("click", function () {
@@ -3183,53 +3571,106 @@ function wireGeminiPanel() {
   });
 }
 
-/* Confirmação de importação/restauração, reaproveitada pelo arquivo
-   JSON e pelo Restaurar do Drive: mostra quantos cartões vieram e a
-   lista número/localidade em ordem, e só altera a biblioteca quando
-   a pessoa escolhe Substituir ou Adicionar. Na restauração do Drive
-   (backupBeforeReplace), substituir primeiro guarda a biblioteca
-   atual no Drive; se o backup falhar, nada é substituído. */
+/* Confirmação de importação/restauração com MÚLTIPLA ESCOLHA,
+   reaproveitada pelo arquivo JSON e pelo Restaurar do Drive: cada
+   cartão vem com caixa de seleção (todos marcados), dá para marcar/
+   desmarcar todos e o contador mostra quantos estão escolhidos.
+   - Restaurar selecionados: troca só os cartões de mesmo
+     seedKey/número, mantendo os não selecionados e os demais atuais;
+   - Adicionar selecionados como cópias: junta cópias, sem apagar nada;
+   - Substituir biblioteca inteira: só com todos marcados.
+   Antes de substituir (restauração do Drive), a biblioteca atual é
+   guardada no Drive como arquivo novo no padrão biblioteca-
+   <sequência>-territorios-<dd>-<mm>-<aa>.json; se o backup falhar,
+   nada é substituído. */
 function showImportConfirmation(imported, opts) {
   opts = opts || {};
   var box = opts.container;
   if (!box) return;
   var fromDrive = opts.source === "drive";
   var ordered = sortCardsList(imported);
-  var listHtml = ordered.map(function (card) {
-    return "<li><strong>Terr. " + esc(card.number || "—") + "</strong> — " +
-      esc(card.locality || "(sem localidade)") + "</li>";
+  var listHtml = ordered.map(function (card, i) {
+    var hasMap = Boolean(card.data && card.data.ref && card.data.ref.mapImage &&
+      card.referenceDataUrl);
+    return '<li><label class="restore-item">' +
+      '<input type="checkbox" data-import-check="' + i + '" checked ' +
+      'aria-label="Selecionar Terr. ' + esc(card.number || "—") + " — " +
+      esc(card.locality || "(sem localidade)") + '" />' +
+      '<span class="restore-meta"><strong>Terr. ' + esc(card.number || "—") +
+      "</strong> — " + esc(card.locality || "(sem localidade)") +
+      (hasMap ? ' <span class="tiny dim">· com mapa</span>' : "") +
+      "</span></label></li>";
   }).join("");
   box.innerHTML =
     '<div class="dirty-banner" role="group" aria-label="Confirmar ' +
     (fromDrive ? "restauração da biblioteca do Drive" : "importação da biblioteca") + '">' +
-    "<strong>" + (fromDrive ? "Biblioteca baixada do Drive" : "Arquivo") + " com " + imported.length +
+    "<strong>" + (fromDrive ? "Biblioteca do Drive" : "Arquivo") +
+    (opts.filename ? " <strong>" + esc(opts.filename) + "</strong>" : "") +
+    " com " + imported.length +
     (imported.length === 1 ? " cartão" : " cartões") + ":</strong>" +
-    '<ul class="small" style="margin:0.5rem 0 0;padding-left:1.25rem;max-height:12rem;overflow:auto">' +
-    listHtml + "</ul>" +
-    '<p class="small" style="margin:0.6rem 0 0">Como quer abrir esse conjunto? ' +
-    "<strong>Substituir</strong> troca a biblioteca atual deste aparelho por essa" +
+    '<p class="small" style="margin:0.5rem 0 0">Marque os cartões que quer abrir ' +
+    "(um, vários ou todos):</p>" +
+    '<div class="row" style="margin-top:0.5rem">' +
+    '<button type="button" class="btn btn-outline" data-import-action="check-all">Marcar todos</button>' +
+    '<button type="button" class="btn btn-outline" data-import-action="uncheck-all">Desmarcar todos</button>' +
+    '<span class="small" data-import-count aria-live="polite"></span>' +
+    "</div>" +
+    '<ul class="restore-list">' + listHtml + "</ul>" +
+    '<p class="small" style="margin:0.6rem 0 0">' +
+    "<strong>Restaurar selecionados</strong> troca só os cartões marcados de mesmo número " +
+    "(os não marcados e os outros cartões atuais ficam). " +
+    "<strong>Adicionar como cópias</strong> junta os marcados sem apagar nada. " +
+    "<strong>Substituir biblioteca inteira</strong> só com todos marcados" +
     (opts.backupBeforeReplace
-      ? " — antes, a biblioteca atual é guardada no Drive (pasta Bibliotecas) como " +
-        "<strong>biblioteca-antes-restaurar-AAAAMMDD-HHMM.json</strong>, e se essa cópia falhar, nada é substituído"
+      ? " — antes de substituir, a biblioteca atual é guardada no Drive (pasta Bibliotecas) como um arquivo novo " +
+        "<strong>biblioteca-sequência-territorios-dia-mês-ano.json</strong>, e se essa cópia falhar, nada é substituído"
       : "") +
-    ". <strong>Adicionar</strong> mantém os cartões atuais e junta os " +
-    (fromDrive ? "do Drive" : "do arquivo") + ".</p>" +
+    ". Nada foi alterado ainda.</p>" +
     '<div class="row" style="margin-top:0.6rem">' +
-    '<button type="button" class="btn btn-primary" data-import-action="replace">' +
-    (opts.backupBeforeReplace ? "Substituir biblioteca atual (com backup no Drive)" : "Substituir biblioteca atual") +
+    '<button type="button" class="btn btn-primary" data-import-action="restore-selected">Restaurar selecionados</button>' +
+    '<button type="button" class="btn btn-outline" data-import-action="add-copies">Adicionar selecionados como cópias</button>' +
+    '<button type="button" class="btn btn-outline" data-import-action="replace-all">' +
+    (opts.backupBeforeReplace ? "Substituir biblioteca inteira (com backup no Drive)" : "Substituir biblioteca inteira") +
     "</button>" +
-    '<button type="button" class="btn btn-outline" data-import-action="merge">Adicionar aos cartões atuais</button>' +
     '<button type="button" class="btn btn-outline" data-import-action="cancel">Cancelar</button>' +
     "</div>" +
     '<div data-import-status aria-live="polite"></div>' +
     "</div>";
-  var replaceBtn = box.querySelector('[data-import-action="replace"]');
-  var mergeBtn = box.querySelector('[data-import-action="merge"]');
+  var checks = $all("[data-import-check]", box);
+  var countEl = box.querySelector("[data-import-count]");
+  var restoreBtn = box.querySelector('[data-import-action="restore-selected"]');
+  var copiesBtn = box.querySelector('[data-import-action="add-copies"]');
+  var replaceAllBtn = box.querySelector('[data-import-action="replace-all"]');
   var cancelBtn = box.querySelector('[data-import-action="cancel"]');
   var status = box.querySelector("[data-import-status]");
-  function setBusy(busy, replaceLabel) {
-    [replaceBtn, mergeBtn, cancelBtn].forEach(function (btn) { if (btn) btn.disabled = busy; });
-    if (replaceBtn && replaceLabel) replaceBtn.textContent = replaceLabel;
+  function selectedCards() {
+    return checks.filter(function (c) { return c.checked; })
+      .map(function (c) { return ordered[Number(c.getAttribute("data-import-check"))]; });
+  }
+  function refreshSelection() {
+    var n = selectedCards().length;
+    if (countEl) countEl.textContent = n + " de " + ordered.length + " selecionado(s)";
+    if (restoreBtn) restoreBtn.disabled = n === 0;
+    if (copiesBtn) copiesBtn.disabled = n === 0;
+    if (replaceAllBtn) replaceAllBtn.disabled = n !== ordered.length;
+  }
+  checks.forEach(function (c) { c.addEventListener("change", refreshSelection); });
+  var checkAll = box.querySelector('[data-import-action="check-all"]');
+  var uncheckAll = box.querySelector('[data-import-action="uncheck-all"]');
+  if (checkAll) checkAll.addEventListener("click", function () {
+    checks.forEach(function (c) { c.checked = true; });
+    refreshSelection();
+  });
+  if (uncheckAll) uncheckAll.addEventListener("click", function () {
+    checks.forEach(function (c) { c.checked = false; });
+    refreshSelection();
+  });
+  refreshSelection();
+  function setBusy(busy) {
+    [restoreBtn, copiesBtn, replaceAllBtn, cancelBtn, checkAll, uncheckAll]
+      .forEach(function (btn) { if (btn) btn.disabled = busy; });
+    checks.forEach(function (c) { c.disabled = busy; });
+    if (!busy) refreshSelection();
   }
   function finish(message) {
     setNotice(message);
@@ -3249,18 +3690,13 @@ function showImportConfirmation(imported, opts) {
     var heading = $("#meus-cartoes");
     if (heading) heading.scrollIntoView({ behavior: "smooth", block: "start" });
   }
-  function applyReplace(backupName) {
-    library.cards = imported;
-    library.dirty = false;
-    library.exportedAt = new Date().toISOString();
-    var saved = saveLibrary(false);
-    if (imported.some(function (c) { return c.seedKey === "terr-7" || String(c.number || "") === "7"; })) {
+  function afterApply(selected, message, backupName) {
+    library.cards = dedupeFradesSeedCards(library.cards);
+    if (selected.some(function (c) { return c.seedKey === "terr-7" || String(c.number || "") === "7"; })) {
       ensureTerr7Card();
       library.terr7Seeded = true;
-      saved = saveLibrary(false) && saved;
     }
-    var message = (fromDrive ? "Biblioteca restaurada do Drive: " : "Biblioteca importada: ") +
-      imported.length + (imported.length === 1 ? " cartão" : " cartões") + ", em ordem de número abaixo.";
+    var saved = saveLibrary(false);
     if (backupName) {
       message += " A biblioteca anterior deste aparelho ficou guardada no Drive como " +
         backupName + " (pasta Bibliotecas).";
@@ -3271,54 +3707,103 @@ function showImportConfirmation(imported, opts) {
     }
     finish(message);
   }
-  function doReplace() {
-    if (!opts.backupBeforeReplace) { applyReplace(null); return; }
-    var label = replaceBtn ? replaceBtn.textContent : "";
-    setBusy(true, "Guardando cópia atual no Drive…");
+  /* Backup automático antes de substituir: se falhar, não substitui. */
+  function withBackup(applyFn) {
+    if (!opts.backupBeforeReplace) { applyFn(null); return; }
+    setBusy(true);
     if (status) {
       status.innerHTML = '<p role="status" class="notice">Guardando a biblioteca atual no Drive antes de substituir…</p>';
     }
     backupCurrentLibraryToDrive().then(function (backupName) {
-      applyReplace(backupName);
+      applyFn(backupName);
     }).catch(function (err) {
-      setBusy(false, label);
+      setBusy(false);
       if (status) {
         status.innerHTML = '<p role="alert" class="notice notice-warn"><strong>Não substituí nada:</strong> ' +
           "a cópia de segurança da biblioteca atual não foi salva no Drive. " +
           esc(err && err.message ? err.message : "Tente de novo.") + "</p>";
       }
-      if (err && (err.codeMissing || err.codeRejected)) requestDriveCode(doReplace, "guardar a cópia e substituir");
+      if (err && (err.codeMissing || err.codeRejected)) {
+        requestDriveCode(function () { withBackup(applyFn); }, "guardar a cópia e substituir");
+      }
     });
   }
   if (cancelBtn) cancelBtn.addEventListener("click", function () {
     box.innerHTML = "";
     if (opts.onCancel) opts.onCancel();
   });
-  if (replaceBtn) replaceBtn.addEventListener("click", doReplace);
-  if (mergeBtn) mergeBtn.addEventListener("click", function () {
-    var existing = {};
-    library.cards.forEach(function (c) { existing[c.id] = true; });
-    imported.forEach(function (c) {
-      if (existing[c.id]) c.id = cardUid();
-      existing[c.id] = true;
-      library.cards.push(c);
+  if (restoreBtn) restoreBtn.addEventListener("click", function () {
+    var selected = selectedCards();
+    if (!selected.length) return;
+    withBackup(function (backupName) {
+      var replaced = 0, added = 0;
+      var usedIndexes = {};
+      selected.forEach(function (incoming) {
+        var idx = -1;
+        for (var i = 0; i < library.cards.length; i += 1) {
+          if (usedIndexes[i]) continue;
+          var current = library.cards[i];
+          var sameSeed = incoming.seedKey && current.seedKey === incoming.seedKey;
+          var sameNumber = String(incoming.number || "") !== "" &&
+            String(current.number || "") === String(incoming.number || "");
+          if (sameSeed || sameNumber) { idx = i; break; }
+        }
+        var copy = clone(incoming);
+        if (idx >= 0) {
+          if (library.cards.some(function (c, i2) { return i2 !== idx && c.id === copy.id; })) {
+            copy.id = cardUid();
+          }
+          library.cards[idx] = copy;
+          usedIndexes[idx] = true;
+          replaced += 1;
+        } else {
+          if (library.cards.some(function (c) { return c.id === copy.id; })) copy.id = cardUid();
+          library.cards.push(copy);
+          usedIndexes[library.cards.length - 1] = true;
+          added += 1;
+        }
+      });
+      library.dirty = false;
+      library.exportedAt = new Date().toISOString();
+      afterApply(selected,
+        (fromDrive ? "Restauração concluída: " : "Importação concluída: ") +
+        selected.length + (selected.length === 1 ? " cartão selecionado" : " cartões selecionados") +
+        " (" + replaced + " substituído(s)" +
+        (added ? ", " + added + " novo(s)" : "") +
+        "); os não selecionados ficaram como estavam, em ordem de número abaixo.",
+        backupName);
     });
-    /* Frades antigo (8) importado já virou 2: não duplica o
-       cartão inicial, fica o atualizado mais recentemente. */
-    library.cards = dedupeFradesSeedCards(library.cards);
-    if (imported.some(function (c) { return c.seedKey === "terr-7" || String(c.number || "") === "7"; })) {
-      ensureTerr7Card();
-      library.terr7Seeded = true;
-    }
-    var saved = saveLibrary(true);
-    var message = fromDrive
-      ? "Cartões da biblioteca do Drive adicionados aos atuais, em ordem de número abaixo. Salve a biblioteca no Drive de novo quando terminar para guardar o conjunto junto."
-      : "Cartões do arquivo adicionados à biblioteca. Exporte de novo quando terminar para enviar tudo junto.";
-    if (!saved) {
-      message += " Atenção: o navegador ficou sem espaço para gravar neste aparelho; " +
-        "salve a biblioteca no Drive ou exporte o JSON antes de fechar.";
-    }
-    finish(message);
+  });
+  if (copiesBtn) copiesBtn.addEventListener("click", function () {
+    var selected = selectedCards();
+    if (!selected.length) return;
+    selected.forEach(function (incoming) {
+      var copy = clone(incoming);
+      copy.id = cardUid();
+      delete copy.seedKey;
+      copy.isExample = false;
+      copy.updatedAt = new Date().toISOString();
+      library.cards.push(copy);
+    });
+    saveLibrary(true);
+    afterApply(selected,
+      selected.length + (selected.length === 1 ? " cartão adicionado" : " cartões adicionados") +
+      " como cópias, sem apagar os atuais, em ordem de número abaixo. " +
+      "Salve a biblioteca no Drive ou exporte o JSON quando terminar para guardar o conjunto junto.",
+      null);
+  });
+  if (replaceAllBtn) replaceAllBtn.addEventListener("click", function () {
+    if (selectedCards().length !== ordered.length) return;
+    withBackup(function (backupName) {
+      library.cards = ordered.map(function (c) { return clone(c); });
+      library.dirty = false;
+      library.exportedAt = new Date().toISOString();
+      afterApply(ordered,
+        (fromDrive ? "Biblioteca restaurada do Drive: " : "Biblioteca importada: ") +
+        ordered.length + (ordered.length === 1 ? " cartão" : " cartões") +
+        ", em ordem de número abaixo.",
+        backupName);
+    });
   });
   box.scrollIntoView({ behavior: "smooth", block: "center" });
 }
@@ -3352,8 +3837,9 @@ function renderLibrary() {
     '<p class="small dim" style="margin:0.5rem 0 0">Para ajudar nos cartões: faça suas alterações, toque em ' +
     "<strong>Exportar biblioteca</strong> e envie o arquivo baixado de volta para o João (por exemplo, pelo WhatsApp). " +
     "Para receber cartões de outra pessoa ou recuperar uma cópia salva, toque em <strong>Importar biblioteca</strong> e escolha o arquivo JSON " +
-    "(inclusive o <strong>biblioteca-cartoes-territorio.json</strong> baixado da pasta Bibliotecas do Drive). " +
-    "Para abrir direto o conjunto salvo no Drive, sem baixar arquivo, use <strong>Restaurar biblioteca do Drive</strong> no painel abaixo. " +
+    "(inclusive uma <strong>biblioteca-sequência-territorios-dia-mês-ano.json</strong> baixada da pasta Bibliotecas do Drive). " +
+    "Ao importar, você marca quais cartões quer abrir. Para escolher direto entre as bibliotecas salvas no Drive, " +
+    "sem baixar arquivo, use <strong>Restaurar biblioteca do Drive</strong> no painel abaixo. " +
     esc(exportedText) + "</p>" +
     '<div class="row" style="margin-top:0.75rem">' +
     '<button type="button" class="btn btn-primary" id="export-btn">⬇ Exportar biblioteca (JSON)</button>' +
@@ -3443,10 +3929,11 @@ function renderLibrary() {
     "A imagem de um cartão vai para <strong>Rural</strong> ou <strong>Urbana</strong> pelos botões <strong>Salvar no Drive</strong> do cartão ou do editor, " +
     "e a biblioteca vai para <strong>Bibliotecas</strong> por <strong>Salvar biblioteca no Drive (JSON)</strong>. " +
     "Os botões gravam <strong>direto nas pastas</strong>, sem baixar no dispositivo: a imagem no padrão número-cartao-localidade.png (ex.: 2-cartao-frades.png) " +
-    "e a biblioteca como biblioteca-cartoes-territorio.json, atualizando o mesmo arquivo ao salvar de novo. Na primeira vez, digite o <strong>código de envio</strong> " +
+    "e cada biblioteca como um arquivo novo biblioteca-sequência-territorios-dia-mês-ano.json (ex.: biblioteca-3-territorios-23-12-26.json), sem apagar as cópias anteriores. Na primeira vez, digite o <strong>código de envio</strong> " +
     "no painel Google Drive — ele fica guardado só neste aparelho. Alternativas: baixar neste dispositivo ou <strong>Enviar pelo celular</strong>. " +
-    "Para recuperar o conjunto salvo, toque em <strong>Restaurar biblioteca do Drive</strong> no mesmo painel: ele baixa a biblioteca da pasta Bibliotecas, " +
-    "mostra a lista de cartões para confirmar e, ao substituir, guarda antes a biblioteca atual do aparelho no Drive como biblioteca-antes-restaurar-AAAAMMDD-HHMM.json.</li>" +
+    "Para recuperar um conjunto salvo, toque em <strong>Restaurar biblioteca do Drive</strong> no mesmo painel: ele lista as bibliotecas da pasta Bibliotecas " +
+    "(nome, data e tamanho, com busca) para você escolher qual carregar e, dentro dela, marcar quais cartões restaurar — um, vários ou todos. " +
+    "Antes de substituir, a biblioteca atual do aparelho é guardada no Drive como um arquivo novo no mesmo padrão biblioteca-sequência-territorios-dia-mês-ano.json.</li>" +
     "<li>Terminou? Volte aqui e toque em <strong>Exportar biblioteca</strong> para enviar o arquivo JSON de volta ao João.</li>" +
     "</ol></details>" +
 
@@ -3504,9 +3991,13 @@ function renderLibrary() {
   });
 
   function doExport() {
-    exportLibrary();
-    setNotice("Biblioteca exportada. Envie o arquivo JSON baixado para o João ou guarde como cópia de segurança.");
-    renderLibrary();
+    exportLibrary().then(function (file) {
+      setNotice("Biblioteca exportada (" + file.filename + "). Envie o arquivo JSON baixado para o João ou guarde como cópia de segurança.");
+      renderLibrary();
+    }).catch(function () {
+      setNotice("Não foi possível gerar o arquivo da biblioteca. Tente de novo.");
+      renderLibrary();
+    });
   }
   $("#export-btn").addEventListener("click", doExport);
   var dirtyBtn = $("#dirty-export");
@@ -3525,7 +4016,7 @@ function renderLibrary() {
         renderLibrary();
         return;
       }
-      showImportConfirmation(imported, { container: $("#import-confirm"), source: "file" });
+      showImportConfirmation(imported, { container: $("#import-confirm"), source: "file", filename: file.name });
     }).catch(function () {
       setNotice("Não foi possível ler esse arquivo. Tente de novo.");
       renderLibrary();
