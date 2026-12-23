@@ -195,7 +195,8 @@
 "use strict";
 /* Cartões de Território — versão externa/autônoma (arquivo único).
    Biblioteca salva no navegador (localStorage); exporte/importe o arquivo
-   JSON para trocar os cartões entre pessoas. Sem servidor. */
+   JSON para trocar os cartões entre pessoas, ou salve direto nas pastas
+   do Google Drive pela ponte com código de envio. */
 
 var W = 1450, H = 900, HEADER_H = 172;
 var HANDLE_TOUCH_RADIUS_PX = 24; /* 48px de diâmetro de toque nos pontinhos */
@@ -1135,15 +1136,186 @@ function exportLibrary() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Google Drive — pasta pública "Territórios"                          */
-/* Pastas criadas no Drive do João e compartilhadas como "qualquer     */
-/* pessoa com o link pode ver". Este aplicativo é público e sem       */
-/* login, então ele NÃO grava direto no Drive de ninguém: os botões    */
-/* geram/baixam o arquivo com nome claro e abrem a pasta certa para    */
-/* enviar, ou usam o compartilhamento nativo do celular (onde a       */
-/* pessoa escolhe o Drive e a pasta). Nunca prometer gravação          */
-/* automática sem login.                                               */
+/* Google Drive — pasta pública "Territórios" + ponte de envio         */
+/* Pastas compartilhadas como "qualquer pessoa com o link pode ver".   */
+/* Os botões Salvar no Drive gravam DIRETO nas pastas Rural, Urbana e  */
+/* Bibliotecas por uma ponte (Google Apps Script na conta do João):    */
+/* POST text/plain com JSON {codigo, pasta, nome, base64}; a ponte     */
+/* cria o arquivo ou atualiza o de mesmo nome mantendo o link, e       */
+/* responde {ok:true,nome,id,url,pasta} ou {ok:false,erro}.            */
+/* O código de envio NÃO fica no aplicativo: a pessoa digita uma vez   */
+/* no painel e ele fica guardado só no localStorage deste navegador.   */
+/* Baixar neste dispositivo e enviar pelo celular seguem como          */
+/* alternativas secundárias, rotuladas como baixar/compartilhar.       */
 /* ------------------------------------------------------------------ */
+var DRIVE_BRIDGE_URL = "https://script.google.com/macros/s/AKfycbwGB33QWpA9cwZPmB82Tf_iavhw0vhZXMCo0ToNUYg61J59y2t2kNNvdwP9kLgeumXK_w/exec";
+var DRIVE_CODE_KEY = "cartoes-territorio-drive-codigo-v1";
+var DRIVE_LIBRARY_FILENAME = "biblioteca-cartoes-territorio.json";
+function getDriveCode() {
+  try { return (localStorage.getItem(DRIVE_CODE_KEY) || "").trim(); } catch (e) { return ""; }
+}
+function setDriveCode(code) {
+  try { localStorage.setItem(DRIVE_CODE_KEY, code); } catch (e) { /* sem guardar, pede de novo */ }
+}
+function clearDriveCode() {
+  try { localStorage.removeItem(DRIVE_CODE_KEY); } catch (e) { /* já apagado */ }
+}
+function blobToBase64(blob) {
+  return new Promise(function (resolve, reject) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      var text = String(reader.result || "");
+      var comma = text.indexOf(",");
+      resolve(comma >= 0 ? text.slice(comma + 1) : text);
+    };
+    reader.onerror = function () { reject(new Error("Não foi possível preparar o arquivo para enviar ao Drive.")); };
+    reader.readAsDataURL(blob);
+  });
+}
+function driveBridgeError(message, flags) {
+  var err = new Error(message);
+  if (flags) { err.codeMissing = Boolean(flags.codeMissing); err.codeRejected = Boolean(flags.codeRejected); }
+  return err;
+}
+/* Envia um arquivo pela ponte e só resolve com a confirmação dela
+   (ok:true). Código recusado apaga o código guardado, para pedir de
+   novo. Nunca fingir sucesso sem a resposta da ponte. */
+function sendFileToDrive(pasta, nome, blob) {
+  var codigo = getDriveCode();
+  if (!codigo) {
+    return Promise.reject(driveBridgeError(
+      "Falta o código de envio do Drive. Digite o código no painel Google Drive para salvar direto nas pastas.",
+      { codeMissing: true }));
+  }
+  return blobToBase64(blob).then(function (base64) {
+    return fetch(DRIVE_BRIDGE_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ codigo: codigo, pasta: pasta, nome: nome, base64: base64 })
+    });
+  }).then(function (response) {
+    return response.text().then(function (text) {
+      var data = null;
+      try { data = JSON.parse(text); } catch (e) { data = null; }
+      if (!data || data.ok !== true) {
+        var erro = data && data.erro ? String(data.erro) : "";
+        if (/c[oó]digo/i.test(erro)) {
+          clearDriveCode();
+          throw driveBridgeError(
+            "O código de envio foi recusado pelo Drive e foi apagado deste aparelho. " +
+            "Confira o código e digite de novo para salvar.", { codeRejected: true });
+        }
+        throw driveBridgeError(erro
+          ? "O Drive não salvou: " + erro
+          : "O Drive não confirmou o salvamento (resposta inesperada). Nada foi dado como salvo; tente de novo.");
+      }
+      return { nome: data.nome || nome, id: data.id || "", url: data.url || "", pasta: data.pasta || pasta };
+    });
+  }).catch(function (err) {
+    if (err && (err.codeMissing || err.codeRejected)) throw err;
+    if (err instanceof TypeError) {
+      throw driveBridgeError("Não consegui falar com o Drive. Confira a internet do aparelho e tente de novo — nada foi salvo.");
+    }
+    throw err;
+  });
+}
+function driveSuccessHtml(result) {
+  var pastaLabel = DRIVE_FOLDERS[result.pasta] ? DRIVE_FOLDERS[result.pasta].label : result.pasta;
+  var link = /^https:\/\/(drive|docs)\.google\.com\//.test(result.url || "")
+    ? ' <a href="' + esc(result.url) + '" target="_blank" rel="noopener noreferrer">Abrir o arquivo no Drive</a>'
+    : "";
+  return '<p role="status" class="notice">Salvo no Drive ✓ <strong>' + esc(result.nome) +
+    "</strong> na pasta <strong>" + esc(pastaLabel) + "</strong>." + link + "</p>";
+}
+function driveErrorHtml(err) {
+  return '<p role="alert" class="notice notice-warn">' +
+    esc(err && err.message ? err.message : "Não foi possível salvar no Drive. Tente de novo.") + "</p>";
+}
+/* Campo do código de envio (painel Drive e editor): digitar uma vez,
+   guardar neste navegador, trocar ou apagar quando quiser. */
+var pendingDriveSave = null;
+var driveCodeEditing = {};
+function driveCodeBoxHtml(prefix) {
+  return '<div id="' + prefix + '-code-box" aria-live="polite"></div>';
+}
+function renderDriveCodeBox(prefix) {
+  var box = document.getElementById(prefix + "-code-box");
+  if (!box) return;
+  var code = getDriveCode();
+  if (code && !driveCodeEditing[prefix]) {
+    box.innerHTML =
+      '<p class="small dim" style="margin:0.75rem 0 0">Código de envio do Drive guardado neste aparelho.</p>' +
+      '<div class="row" style="margin-top:0.5rem">' +
+      '<button type="button" class="btn btn-outline" id="' + prefix + '-code-change">Trocar código</button>' +
+      '<button type="button" class="btn btn-outline" id="' + prefix + '-code-clear">Apagar código deste aparelho</button>' +
+      "</div>";
+    document.getElementById(prefix + "-code-change").addEventListener("click", function () {
+      driveCodeEditing[prefix] = true;
+      renderDriveCodeBox(prefix);
+      var input = document.getElementById(prefix + "-code-input");
+      if (input) input.focus();
+    });
+    document.getElementById(prefix + "-code-clear").addEventListener("click", function () {
+      clearDriveCode();
+      driveCodeEditing[prefix] = false;
+      renderAllDriveCodeBoxes();
+    });
+    return;
+  }
+  box.innerHTML =
+    '<form id="' + prefix + '-code-form" style="margin-top:0.75rem">' +
+    '<label class="field" style="max-width:22rem">Código de envio do Drive' +
+    '<input id="' + prefix + '-code-input" type="password" autocomplete="off" autocapitalize="none" ' +
+    'placeholder="Digite o código uma única vez" aria-label="Código de envio do Drive" /></label>' +
+    '<p class="tiny dim" style="margin:0.35rem 0 0">É o código que autoriza este aplicativo público a gravar nas pastas ' +
+    "Territórios. Ele fica guardado só neste navegador/aparelho — não vai dentro do aplicativo nem da biblioteca.</p>" +
+    '<div class="row" style="margin-top:0.5rem">' +
+    '<button type="submit" class="btn btn-primary" id="' + prefix + '-code-save">' +
+    (pendingDriveSave ? "Guardar código e salvar no Drive" : "Guardar código") + "</button>" +
+    (code ? '<button type="button" class="btn btn-outline" id="' + prefix + '-code-cancel">Cancelar</button>' : "") +
+    "</div>" +
+    '<p id="' + prefix + '-code-error" role="alert" class="small warn-text hidden" style="margin:0.5rem 0 0"></p>' +
+    "</form>";
+  document.getElementById(prefix + "-code-form").addEventListener("submit", function (event) {
+    event.preventDefault();
+    var input = document.getElementById(prefix + "-code-input");
+    var value = input ? input.value.trim() : "";
+    if (!value) {
+      var error = document.getElementById(prefix + "-code-error");
+      if (error) { error.textContent = "Digite o código de envio para continuar."; error.classList.remove("hidden"); }
+      if (input) input.focus();
+      return;
+    }
+    setDriveCode(value);
+    driveCodeEditing[prefix] = false;
+    var pending = pendingDriveSave;
+    pendingDriveSave = null;
+    renderAllDriveCodeBoxes();
+    if (pending) pending();
+  });
+  var cancel = document.getElementById(prefix + "-code-cancel");
+  if (cancel) cancel.addEventListener("click", function () {
+    driveCodeEditing[prefix] = false;
+    renderDriveCodeBox(prefix);
+  });
+}
+function renderAllDriveCodeBoxes() {
+  renderDriveCodeBox("drive");
+  renderDriveCodeBox("editor-drive");
+}
+/* Sem código (ou código recusado): guarda o salvamento pendente, mostra
+   o campo do painel/editor e leva a pessoa até ele. Ao guardar o
+   código, o salvamento continua sozinho. */
+function requestDriveCode(retrySave) {
+  pendingDriveSave = retrySave || null;
+  renderAllDriveCodeBoxes();
+  var input = document.getElementById("editor-drive-code-input") ||
+    document.getElementById("drive-code-input");
+  if (input) {
+    input.scrollIntoView({ behavior: "smooth", block: "center" });
+    setTimeout(function () { try { input.focus({ preventScroll: true }); } catch (e) { input.focus(); } }, 350);
+  }
+}
 var DRIVE_FOLDERS = {
   territorios: { label: "Territórios", url: "https://drive.google.com/drive/folders/1XW7OY7dt2iXl0dzdaIArc4UzkOJQLeFB" },
   rural: { label: "Rural", url: "https://drive.google.com/drive/folders/1r8eoEKFPTX_jvvxJqDaIV2ALESPhGr23" },
@@ -1155,9 +1327,9 @@ function driveFolderLink(kind, className, text) {
   return '<a class="' + className + '" href="' + folder.url + '" target="_blank" rel="noopener noreferrer" ' +
     'aria-label="Abrir a pasta ' + folder.label + ' do Google Drive em outra aba">' + text + "</a>";
 }
-/* Compartilhamento nativo do celular (Web Share com arquivo): é o
-   meio de escolher "Drive" na folha de compartilhamento e salvar na
-   pasta Rural, Urbana ou Bibliotecas com a conta da própria pessoa. */
+/* Compartilhamento nativo do celular (Web Share com arquivo):
+   alternativa secundária para enviar pelo aparelho, escolhendo o
+   destino na folha de compartilhamento. */
 function canShareFiles() {
   try {
     if (!navigator.share || !navigator.canShare || typeof File === "undefined") return false;
@@ -1171,31 +1343,15 @@ function shareFile(blob, filename, title, text) {
   }
   return navigator.share({ files: [file], title: title, text: text });
 }
-/* Reserva a aba da pasta ainda dentro do toque (antes de gerar o
-   arquivo), para o navegador não bloquear a abertura depois. */
-function reserveDriveTab() {
-  var win = null;
-  try { win = window.open("about:blank", "_blank"); } catch (e) { win = null; }
-  if (win) { try { win.opener = null; } catch (e) { /* segue sem isso */ } }
-  return win;
-}
-function openReservedDriveTab(win, kind) {
-  var url = DRIVE_FOLDERS[kind].url;
-  try {
-    if (win && !win.closed) { win.location.replace(url); return true; }
-  } catch (e) { /* tenta abrir direto abaixo */ }
-  try { return !!window.open(url, "_blank"); } catch (e) { return false; }
-}
-function closeReservedDriveTab(win) {
-  try { if (win && !win.closed) win.close(); } catch (e) { /* aba já fechada */ }
-}
-/* Salvar a biblioteca no Drive: baixa o JSON com nome/data e abre a
-   pasta Bibliotecas para enviar o arquivo baixado. */
+/* Salvar a biblioteca direto no Drive (pasta Bibliotecas), com nome
+   fixo: salvar de novo atualiza o mesmo arquivo, mantendo o link.
+   Só marca como exportada depois da confirmação da ponte. */
 function saveLibraryToDrive() {
-  var win = reserveDriveTab();
-  var file = exportLibrary();
-  var opened = openReservedDriveTab(win, "bibliotecas");
-  return { filename: file.filename, opened: opened };
+  var file = libraryExportFile();
+  return sendFileToDrive("bibliotecas", DRIVE_LIBRARY_FILENAME, file.blob).then(function (result) {
+    markLibraryExported(file.exportedAt);
+    return result;
+  });
 }
 function shareLibraryFile() {
   var file = libraryExportFile();
@@ -1577,24 +1733,20 @@ function downloadCardPng(card, dataOverride) {
 function driveCardFilename(data) {
   return cardFilename(data);
 }
-/* Salvar a imagem no Drive (Rural ou Urbana): baixa o PNG com nome
-   claro e abre a pasta escolhida para enviar o arquivo. Sem login o
-   aplicativo não grava direto no Drive — quem envia é a pessoa, na
-   pasta já aberta (no Drive: + Novo > Upload). */
+/* Salvar a imagem direto no Drive (Rural ou Urbana) pela ponte, no
+   padrão número-cartao-localidade.png, sem baixar no dispositivo.
+   Salvar de novo atualiza o mesmo arquivo na pasta. */
 function saveCardImageToDrive(card, dataOverride, kind) {
-  var win = reserveDriveTab();
   return makeCardPng(card, dataOverride).then(function (result) {
     var filename = driveCardFilename(result.data, kind);
-    downloadBlob(result.blob, filename);
-    var opened = openReservedDriveTab(win, kind);
-    return { filename: filename, opened: opened, kind: kind, data: result.data };
-  }).catch(function (err) {
-    closeReservedDriveTab(win);
-    throw err;
+    return sendFileToDrive(kind, filename, result.blob).then(function (saved) {
+      saved.data = result.data;
+      return saved;
+    });
   });
 }
-/* Enviar a imagem pelo compartilhamento nativo do celular, para
-   escolher o Drive e a pasta (Rural ou Urbana) na folha do aparelho. */
+/* Enviar a imagem pelo compartilhamento nativo do celular
+   (alternativa secundária ao salvamento direto no Drive). */
 function shareCardImage(card, dataOverride) {
   return makeCardPng(card, dataOverride).then(function (result) {
     var filename = cardFilename(result.data);
@@ -2732,7 +2884,8 @@ function updateInstallPanel() {
 }
 
 /* Painel Google Drive na tela inicial: abrir as pastas públicas
-   Territórios/Rural/Urbana/Bibliotecas e salvar a biblioteca nelas. */
+   Territórios/Rural/Urbana/Bibliotecas, código de envio e salvar a
+   biblioteca direto na pasta Bibliotecas pela ponte. */
 function drivePanelHtml() {
   return '<section class="panel" id="drive-panel" aria-label="Google Drive, pasta Territórios" style="margin-top:1.25rem">' +
     '<h2 style="font-size:1rem;margin:0">Google Drive — pasta Territórios</h2>' +
@@ -2745,19 +2898,26 @@ function drivePanelHtml() {
     driveFolderLink("urbana", "btn btn-accent-outline", "Abrir Urbana") +
     driveFolderLink("bibliotecas", "btn btn-accent-outline", "Abrir Bibliotecas") +
     "</div>" +
-    '<p class="small dim" style="margin:0.75rem 0 0">Como este aplicativo é público e sem login, ele não grava direto ' +
-    "no Drive. Os botões <strong>Salvar no Drive</strong> geram e baixam a imagem no padrão <strong>número-cartao-localidade.png</strong> (ex.: 2-cartao-frades.png) e abrem a pasta certa: " +
-    "lá dentro, toque em <strong>+ Novo &gt; Upload</strong> e escolha o arquivo baixado. No celular, " +
-    "<strong>Enviar pelo celular</strong> abre o compartilhamento do aparelho para você escolher o Drive e a pasta.</p>" +
+    '<p class="small dim" style="margin:0.75rem 0 0">Os botões <strong>Salvar no Drive</strong> gravam ' +
+    "<strong>direto nas pastas</strong>, sem baixar no dispositivo: a imagem do cartão no padrão " +
+    "<strong>número-cartao-localidade.png</strong> (ex.: 2-cartao-frades.png) e a biblioteca como " +
+    "<strong>biblioteca-cartoes-territorio.json</strong>. Salvar de novo atualiza o mesmo arquivo na pasta. " +
+    "Na primeira vez, o aplicativo pede o <strong>código de envio</strong> aqui no painel; ele fica guardado " +
+    "só neste aparelho.</p>" +
+    driveCodeBoxHtml("drive") +
     '<div class="row" style="margin-top:0.75rem">' +
     '<button type="button" class="btn btn-primary" id="drive-save-library">Salvar biblioteca no Drive (JSON)</button>' +
-    (canShareFiles()
-      ? '<button type="button" class="btn btn-accent-outline" style="border-width:2px" id="drive-share-library">Enviar biblioteca pelo celular…</button>'
-      : "") +
     "</div>" +
     '<p class="small dim" style="margin:0.75rem 0 0">Para guardar a <strong>imagem de um cartão</strong>, use ' +
     "<strong>Salvar no Drive (Rural)</strong> ou <strong>Salvar no Drive (Urbana)</strong> em cada cartão abaixo, " +
     "ou os mesmos botões dentro do editor do cartão.</p>" +
+    '<p class="small dim" style="margin:0.75rem 0 0">Alternativas, sem gravar direto no Drive:</p>' +
+    '<div class="row" style="margin-top:0.5rem">' +
+    '<button type="button" class="btn btn-outline" id="drive-download-library">⬇ Baixar biblioteca neste dispositivo (JSON)</button>' +
+    (canShareFiles()
+      ? '<button type="button" class="btn btn-outline" id="drive-share-library">Enviar biblioteca pelo celular…</button>'
+      : "") +
+    "</div>" +
     '<div id="drive-status" aria-live="polite"></div>' +
     "</section>";
 }
@@ -2768,24 +2928,45 @@ function wireDrivePanel() {
     var banner = document.querySelector(".dirty-banner");
     if (banner) banner.remove();
   }
+  renderDriveCodeBox("drive");
   var saveBtn = $("#drive-save-library");
-  if (saveBtn) saveBtn.addEventListener("click", function () {
-    if (saveBtn.disabled) return;
-    saveBtn.disabled = true;
-    try {
-      var result = saveLibraryToDrive();
-      clearDirtyBanner();
-      showStatus('<p role="status" class="notice">Arquivo <strong>' + esc(result.filename) + "</strong> baixado. " +
-        (result.opened
-          ? "Na pasta <strong>Bibliotecas</strong> que abriu, toque em <strong>+ Novo &gt; Upload</strong> e escolha esse arquivo."
-          : "Abra a pasta " + driveFolderLink("bibliotecas", "", "Bibliotecas") +
-            ", toque em <strong>+ Novo &gt; Upload</strong> e escolha esse arquivo.") +
-        "</p>");
-    } catch (e) {
-      showStatus('<p role="alert" class="notice notice-warn">Não foi possível gerar o arquivo da biblioteca. ' +
-        "Tente <strong>Exportar biblioteca (JSON)</strong> acima.</p>");
+  function attemptSaveLibrary() {
+    if (!saveBtn || saveBtn.disabled) return;
+    if (!getDriveCode()) {
+      showStatus('<p role="status" class="notice">Para salvar direto no Drive, digite o ' +
+        "<strong>código de envio</strong> no campo acima. Ele fica guardado só neste aparelho " +
+        "e a biblioteca salva em seguida.</p>");
+      requestDriveCode(attemptSaveLibrary);
+      return;
     }
-    saveBtn.disabled = false;
+    var label = saveBtn.textContent;
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Salvando no Drive…";
+    showStatus('<p role="status" class="notice">Salvando no Drive…</p>');
+    saveLibraryToDrive().then(function (result) {
+      clearDirtyBanner();
+      showStatus(driveSuccessHtml(result));
+    }).catch(function (err) {
+      showStatus(driveErrorHtml(err));
+      if (err && (err.codeMissing || err.codeRejected)) requestDriveCode(attemptSaveLibrary);
+    }).then(function () {
+      saveBtn.disabled = false;
+      saveBtn.textContent = label;
+    });
+  }
+  if (saveBtn) saveBtn.addEventListener("click", attemptSaveLibrary);
+  var downloadBtn = $("#drive-download-library");
+  if (downloadBtn) downloadBtn.addEventListener("click", function () {
+    if (downloadBtn.disabled) return;
+    try {
+      var file = exportLibrary();
+      clearDirtyBanner();
+      showStatus('<p role="status" class="notice">Biblioteca baixada neste dispositivo: <strong>' +
+        esc(file.filename) + "</strong>. Isso não grava no Drive; para gravar direto, use " +
+        "<strong>Salvar biblioteca no Drive (JSON)</strong>.</p>");
+    } catch (e) {
+      showStatus('<p role="alert" class="notice notice-warn">Não foi possível gerar o arquivo da biblioteca.</p>');
+    }
   });
   var shareBtn = $("#drive-share-library");
   if (shareBtn) shareBtn.addEventListener("click", function () {
@@ -2800,7 +2981,7 @@ function wireDrivePanel() {
         showStatus('<p role="status" class="notice">Compartilhamento cancelado; nada foi enviado.</p>');
       } else {
         showStatus('<p role="alert" class="notice notice-warn">O celular não abriu o compartilhamento. ' +
-          "Use <strong>Salvar biblioteca no Drive (JSON)</strong>: baixa o arquivo e abre a pasta Bibliotecas para enviar.</p>");
+          "Use <strong>Salvar biblioteca no Drive (JSON)</strong> para gravar direto na pasta Bibliotecas.</p>");
       }
     }).then(function () { shareBtn.disabled = false; });
   });
@@ -2824,7 +3005,7 @@ function renderLibrary() {
     noticeHtml() +
     (library.dirty
       ? '<div class="dirty-banner" role="alert"><strong>Há alterações ainda não exportadas.</strong> ' +
-        "Elas estão salvas neste aparelho, mas só chegam à outra pessoa quando você exportar o arquivo JSON e enviar. " +
+        "Elas estão salvas neste aparelho, mas só chegam à outra pessoa quando você salvar a biblioteca no Drive ou exportar o arquivo JSON e enviar. " +
         '<div class="row" style="margin-top:0.5rem"><button type="button" class="btn btn-primary" id="dirty-export">Exportar biblioteca agora</button></div></div>'
       : "") +
 
@@ -2921,8 +3102,9 @@ function renderLibrary() {
     "<strong>Abrir Territórios/Rural/Urbana/Bibliotecas</strong> leva direto às pastas (públicas, qualquer pessoa com o link pode ver). " +
     "A imagem de um cartão vai para <strong>Rural</strong> ou <strong>Urbana</strong> pelos botões <strong>Salvar no Drive</strong> do cartão ou do editor, " +
     "e a biblioteca vai para <strong>Bibliotecas</strong> por <strong>Salvar biblioteca no Drive (JSON)</strong>. " +
-    "Como o aplicativo é público e sem login, ele não grava direto no Drive: a imagem é baixada no padrão número-cartao-localidade.png (ex.: 2-cartao-frades.png) e a pasta abre " +
-    "para você enviar (+ Novo &gt; Upload), ou use <strong>Enviar pelo celular</strong> e escolha o Drive e a pasta no compartilhamento do aparelho.</li>" +
+    "Os botões gravam <strong>direto nas pastas</strong>, sem baixar no dispositivo: a imagem no padrão número-cartao-localidade.png (ex.: 2-cartao-frades.png) " +
+    "e a biblioteca como biblioteca-cartoes-territorio.json, atualizando o mesmo arquivo ao salvar de novo. Na primeira vez, digite o <strong>código de envio</strong> " +
+    "no painel Google Drive — ele fica guardado só neste aparelho. Alternativas: baixar neste dispositivo ou <strong>Enviar pelo celular</strong>.</li>" +
     "<li>Terminou? Volte aqui e toque em <strong>Exportar biblioteca</strong> para enviar o arquivo JSON de volta ao João.</li>" +
     "</ol></details>" +
 
@@ -2936,7 +3118,7 @@ function renderLibrary() {
     "navegador ou abrir em outro navegador, a biblioteca daqui não vai junto. Por isso, exporte o arquivo JSON sempre que " +
     "fizer alterações importantes e guarde/envie esse arquivo: ele é a cópia de segurança e o jeito de trocar os cartões entre pessoas. " +
     "As pastas do Google Drive (Territórios &gt; Rural, Urbana e Bibliotecas) guardam as imagens e essas cópias da biblioteca; " +
-    "são públicas para qualquer pessoa com o link ver, e o aplicativo sem login não grava nelas sozinho — ele baixa o arquivo e abre a pasta para você enviar. " +
+    "são públicas para qualquer pessoa com o link ver. Os botões Salvar no Drive gravam direto nessas pastas usando o código de envio guardado neste aparelho. " +
     "Instalar o aplicativo não muda nada disso: abrindo pelo ícone é a mesma biblioteca deste navegador, e ele funciona offline.</p></details>" +
     "</main>";
 
@@ -3122,14 +3304,14 @@ function renderCardList(search) {
       ' em PNG, sem folha A4">⬇ Salvar só o cartão (PNG)</button>' +
       '<button type="button" class="btn btn-outline" data-drive-rural="' + esc(card.id) +
       '" aria-label="Salvar a imagem do cartão ' + esc(card.locality) + ", território " + esc(card.number) +
-      ' no Google Drive, pasta Rural: baixa o PNG e abre a pasta para enviar">Salvar no Drive (Rural)</button>' +
+      ' direto no Google Drive, pasta Rural">Salvar no Drive (Rural)</button>' +
       '<button type="button" class="btn btn-outline" data-drive-urbana="' + esc(card.id) +
       '" aria-label="Salvar a imagem do cartão ' + esc(card.locality) + ", território " + esc(card.number) +
-      ' no Google Drive, pasta Urbana: baixa o PNG e abre a pasta para enviar">Salvar no Drive (Urbana)</button>' +
+      ' direto no Google Drive, pasta Urbana">Salvar no Drive (Urbana)</button>' +
       '<button type="button" class="btn btn-outline" data-print="' + esc(card.id) + '">Folha A4</button>' +
       '<button type="button" class="btn btn-outline" data-duplicate="' + esc(card.id) + '">Duplicar</button>' +
       '<button type="button" class="btn btn-danger" data-delete="' + esc(card.id) + '">Excluir</button>' +
-      "</div></div></li>";
+      '</div><div data-drive-status="' + esc(card.id) + '" aria-live="polite"></div></div></li>';
   }).join("") + "</ul>";
 
   $all("[data-open]", box).forEach(function (btn) {
@@ -3158,17 +3340,36 @@ function renderCardList(search) {
         if (!card || btn.disabled) return;
         var kind = cfg[1];
         var label = btn.textContent;
-        btn.disabled = true;
-        btn.textContent = "Gerando imagem…";
-        saveCardImageToDrive(card, null, kind).then(function (result) {
-          btn.textContent = result.opened
-            ? "PNG baixado ✓ envie na pasta " + DRIVE_FOLDERS[kind].label
-            : "PNG baixado ✓ abra a pasta pelo painel Drive";
-        }).catch(function () {
-          btn.textContent = "Não foi possível gerar a imagem";
-        }).then(function () {
-          setTimeout(function () { btn.disabled = false; btn.textContent = label; }, 5000);
-        });
+        var cardStatus = box.querySelector('[data-drive-status="' + card.id + '"]');
+        var panelStatus = $("#drive-status");
+        function showCardStatus(html) {
+          if (cardStatus) cardStatus.innerHTML = html;
+          if (panelStatus) panelStatus.innerHTML = html;
+        }
+        function attemptSaveCard() {
+          if (btn.disabled) return;
+          if (!getDriveCode()) {
+            showCardStatus('<p role="status" class="notice">Para salvar direto no Drive, digite o ' +
+              "<strong>código de envio</strong> no painel Google Drive acima. Ele fica guardado só " +
+              "neste aparelho e o cartão salva em seguida.</p>");
+            requestDriveCode(attemptSaveCard);
+            return;
+          }
+          btn.disabled = true;
+          btn.textContent = "Salvando no Drive…";
+          showCardStatus('<p role="status" class="notice">Salvando no Drive…</p>');
+          saveCardImageToDrive(card, null, kind).then(function (result) {
+            btn.textContent = "Salvo no Drive ✓";
+            showCardStatus(driveSuccessHtml(result));
+          }).catch(function (err) {
+            btn.textContent = "Não salvou no Drive";
+            showCardStatus(driveErrorHtml(err));
+            if (err && (err.codeMissing || err.codeRejected)) requestDriveCode(attemptSaveCard);
+          }).then(function () {
+            setTimeout(function () { btn.disabled = false; btn.textContent = label; }, 5000);
+          });
+        }
+        attemptSaveCard();
       });
     });
   });
@@ -3299,12 +3500,15 @@ function renderEditor(cardId) {
       : "") +
     driveFolderLink("territorios", "btn btn-outline btn-big", "Abrir pasta Territórios") +
     "</div>" +
-    '<p class="tiny dim">Google Drive: <strong>Salvar imagem no Drive</strong> baixa o PNG deste cartão no padrão ' +
-    "<strong>número-cartao-localidade.png</strong> (ex.: 2-cartao-frades.png) e abre a pasta Rural ou Urbana para enviar " +
-    "(no Drive: + Novo &gt; Upload). Como o aplicativo é público e sem login, ele não grava direto no Drive. " +
+    '<p class="tiny dim">Google Drive: <strong>Salvar imagem no Drive</strong> grava o PNG deste cartão ' +
+    "<strong>direto na pasta Rural ou Urbana</strong>, no padrão <strong>número-cartao-localidade.png</strong> " +
+    "(ex.: 2-cartao-frades.png), sem baixar no dispositivo. Salvar de novo atualiza o mesmo arquivo. " +
+    "Na primeira vez, digite o <strong>código de envio</strong> abaixo; ele fica guardado só neste aparelho. " +
     (canShareFiles()
-      ? "<strong>Enviar pelo celular</strong> abre o compartilhamento do aparelho: escolha o Drive e a pasta Rural ou Urbana."
-      : "A pasta Territórios é pública: qualquer pessoa com o link pode ver.") + "</p>" +
+      ? "Alternativas: <strong>Salvar só o cartão (PNG)</strong> baixa neste dispositivo e <strong>Enviar pelo celular</strong> abre o compartilhamento do aparelho."
+      : "Alternativa: <strong>Salvar só o cartão (PNG)</strong> baixa neste dispositivo. A pasta Territórios é pública: qualquer pessoa com o link pode ver.") + "</p>" +
+    driveCodeBoxHtml("editor-drive") +
+    '<div id="editor-drive-status" aria-live="polite"></div>' +
     '<p class="tiny dim">' + (card.data && card.data.ref && card.data.ref.mapImage
       ? "“Salvar só o cartão (PNG)” baixa somente este cartão, limpo, em 14,5 × 9 cm, com borda branca ao redor e sem folha A4 — com o mapa e os nomes por cima. A folha A4 é a opção para imprimir 1 ou 3 cartões. Ao terminar, volte aos cartões e exporte a biblioteca para enviar o arquivo JSON de volta."
       : "“Salvar só o cartão (PNG)” baixa somente este cartão, limpo, em 14,5 × 9 cm, com borda branca ao redor e sem folha A4, para compartilhar com quem vai ao local. A referência/decalque por baixo nunca entra no PNG nem na folha. Ao terminar, volte aos cartões e exporte a biblioteca para enviar o arquivo JSON de volta.") + "</p>" +
@@ -3337,6 +3541,7 @@ function renderEditor(cardId) {
   });
   var driveShareBtn = $("#drive-share-btn");
   if (driveShareBtn) driveShareBtn.addEventListener("click", shareCardImageFromEditor);
+  renderDriveCodeBox("editor-drive");
 
   bindZoomGestures();
   bindSvgPointer();
@@ -8864,28 +9069,42 @@ function exportCardPng() {
   });
 }
 
-/* Salvar a imagem deste cartão no Drive (Rural/Urbana): baixa o PNG
-   com nome claro e abre a pasta para enviar. */
+/* Salvar a imagem deste cartão direto no Drive (Rural/Urbana) pela
+   ponte, sem baixar no dispositivo. Mostra salvando, sucesso com nome
+   e link, ou o erro — sem fingir sucesso. */
 function exportCardImageToDrive(kind) {
   if (!E) return;
   var btn = $(kind === "urbana" ? "#drive-urbana-btn" : "#drive-rural-btn");
   if (btn && btn.disabled) return;
-  var label = btn ? btn.textContent : "";
-  if (btn) { btn.disabled = true; btn.textContent = "Gerando imagem…"; }
-  saveCardImageToDrive(E.card, E.data, kind).then(function (result) {
-    E.notice = "Imagem " + result.filename + " baixada. " + (result.opened
-      ? "Na pasta " + DRIVE_FOLDERS[kind].label + " do Drive que abriu, toque em + Novo > Upload e escolha esse arquivo."
-      : "Abra a pasta " + DRIVE_FOLDERS[kind].label + " pelo botão Abrir pasta Territórios e envie esse arquivo (+ Novo > Upload).");
-  }).catch(function () {
-    E.notice = "Não foi possível gerar a imagem do cartão para o Drive.";
-  }).then(function () {
-    if (btn) { btn.disabled = false; btn.textContent = label; }
-    updateEditorChrome();
-  });
+  var label = btn ? btn.textContent : "Salvar imagem no Drive";
+  var status = $("#editor-drive-status");
+  function showStatus(html) { if (status) status.innerHTML = html; }
+  function attemptSave() {
+    if (!E || (btn && btn.disabled)) return;
+    if (!getDriveCode()) {
+      showStatus('<p role="status" class="notice">Para salvar direto no Drive, digite o ' +
+        "<strong>código de envio</strong> no campo acima. Ele fica guardado só neste aparelho " +
+        "e a imagem salva em seguida.</p>");
+      requestDriveCode(attemptSave);
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = "Salvando no Drive…"; }
+    showStatus('<p role="status" class="notice">Salvando no Drive…</p>');
+    saveCardImageToDrive(E.card, E.data, kind).then(function (result) {
+      showStatus(driveSuccessHtml(result));
+    }).catch(function (err) {
+      showStatus(driveErrorHtml(err));
+      if (err && (err.codeMissing || err.codeRejected)) requestDriveCode(attemptSave);
+    }).then(function () {
+      if (btn) { btn.disabled = false; btn.textContent = label; }
+      updateEditorChrome();
+    });
+  }
+  attemptSave();
 }
 
-/* Enviar a imagem pelo compartilhamento nativo do celular, para
-   escolher o Drive e a pasta Rural ou Urbana. */
+/* Enviar a imagem pelo compartilhamento nativo do celular
+   (alternativa secundária ao salvamento direto no Drive). */
 function shareCardImageFromEditor() {
   if (!E) return;
   var btn = $("#drive-share-btn");
@@ -8898,8 +9117,8 @@ function shareCardImageFromEditor() {
   }).catch(function (err) {
     E.notice = err && err.name === "AbortError"
       ? "Compartilhamento cancelado; nada foi enviado."
-      : "O celular não abriu o compartilhamento. Use Salvar imagem no Drive (Rural ou Urbana): " +
-        "baixa o PNG e abre a pasta para enviar.";
+      : "O celular não abriu o compartilhamento. Use Salvar imagem no Drive (Rural ou Urbana) " +
+        "para gravar direto na pasta.";
   }).then(function () {
     if (btn) { btn.disabled = false; btn.textContent = label; }
     updateEditorChrome();
