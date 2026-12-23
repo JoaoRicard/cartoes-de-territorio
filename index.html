@@ -1151,11 +1151,17 @@ function exportLibrary() {
 var DRIVE_BRIDGE_URL = "https://script.google.com/macros/s/AKfycbwGB33QWpA9cwZPmB82Tf_iavhw0vhZXMCo0ToNUYg61J59y2t2kNNvdwP9kLgeumXK_w/exec";
 var DRIVE_CODE_KEY = "cartoes-territorio-drive-codigo-v1";
 var DRIVE_LIBRARY_FILENAME = "biblioteca-cartoes-territorio.json";
+/* Normaliza o código digitado: espaços e hífens (que o teclado do
+   celular pode inserir) são removidos e minúsculas viram maiúsculas,
+   para a digitação/autocorreção não fazer a ponte recusar o código. */
+function normalizeDriveCode(code) {
+  return String(code || "").replace(/[\s-]+/g, "").toUpperCase();
+}
 function getDriveCode() {
-  try { return (localStorage.getItem(DRIVE_CODE_KEY) || "").trim(); } catch (e) { return ""; }
+  try { return normalizeDriveCode(localStorage.getItem(DRIVE_CODE_KEY) || ""); } catch (e) { return ""; }
 }
 function setDriveCode(code) {
-  try { localStorage.setItem(DRIVE_CODE_KEY, code); } catch (e) { /* sem guardar, pede de novo */ }
+  try { localStorage.setItem(DRIVE_CODE_KEY, normalizeDriveCode(code)); } catch (e) { /* sem guardar, pede de novo */ }
 }
 function clearDriveCode() {
   try { localStorage.removeItem(DRIVE_CODE_KEY); } catch (e) { /* já apagado */ }
@@ -1265,10 +1271,12 @@ function renderDriveCodeBox(prefix) {
   box.innerHTML =
     '<form id="' + prefix + '-code-form" style="margin-top:0.75rem">' +
     '<label class="field" style="max-width:22rem">Código de envio do Drive' +
-    '<input id="' + prefix + '-code-input" type="password" autocomplete="off" autocapitalize="none" ' +
+    '<input id="' + prefix + '-code-input" type="text" autocomplete="off" autocapitalize="characters" ' +
+    'autocorrect="off" spellcheck="false" style="text-transform:uppercase;letter-spacing:0.08em" ' +
     'placeholder="Digite o código uma única vez" aria-label="Código de envio do Drive" /></label>' +
     '<p class="tiny dim" style="margin:0.35rem 0 0">É o código que autoriza este aplicativo público a gravar nas pastas ' +
-    "Territórios. Ele fica guardado só neste navegador/aparelho — não vai dentro do aplicativo nem da biblioteca.</p>" +
+    "Territórios. Ele fica guardado só neste navegador/aparelho — não vai dentro do aplicativo nem da biblioteca. " +
+    "Confira as letras na tela antes de guardar: espaços e hífens são ignorados e minúsculas viram maiúsculas.</p>" +
     '<div class="row" style="margin-top:0.5rem">' +
     '<button type="submit" class="btn btn-primary" id="' + prefix + '-code-save">' +
     (pendingDriveSave ? "Guardar código e salvar no Drive" : "Guardar código") + "</button>" +
@@ -1279,7 +1287,7 @@ function renderDriveCodeBox(prefix) {
   document.getElementById(prefix + "-code-form").addEventListener("submit", function (event) {
     event.preventDefault();
     var input = document.getElementById(prefix + "-code-input");
-    var value = input ? input.value.trim() : "";
+    var value = normalizeDriveCode(input ? input.value : "");
     if (!value) {
       var error = document.getElementById(prefix + "-code-error");
       if (error) { error.textContent = "Digite o código de envio para continuar."; error.classList.remove("hidden"); }
@@ -2864,7 +2872,9 @@ function wireInstallPanel() {
     }
     var promptEvent = deferredInstallPrompt;
     deferredInstallPrompt = null;
-    promptEvent.prompt();
+    /* Mostra a janela de instalação do navegador (beforeinstallprompt). */
+    var showInstallDialog = promptEvent.prompt.bind(promptEvent);
+    showInstallDialog();
     if (promptEvent.userChoice && promptEvent.userChoice.then) {
       promptEvent.userChoice.then(function (choice) {
         if (choice && choice.outcome === "accepted") {
@@ -2987,6 +2997,69 @@ function wireDrivePanel() {
   });
 }
 
+/* Painel de instruções na tela inicial: preparar o mapa de referência
+   no Gemini (limpar escritas/pins e deixar nas cores do cartão) antes
+   de importar a imagem neste aplicativo. */
+var GEMINI_INSTRUCTION =
+  "A partir da imagem em anexo, conclua a edição desta imagem em três etapas:\n\n" +
+  "1. Remova as escritas, pins e ícones de referência e demarcação em círculo, se houver, e onde houve a remoção, mantenha o fundo usando recursos de preenchimento.\n" +
+  "2. Defina um mapeamento de terras próximo das vias e ruas e aplique a cor laranja #FCA35D.\n" +
+  "3. Aplique a cor verde #CDE3C9 do fundo.";
+function geminiPanelHtml() {
+  return '<section class="panel" id="gemini-panel" aria-label="Como preparar o mapa antes de importar, passo a passo com o Gemini" style="margin-top:1.25rem">' +
+    '<h2 style="font-size:1rem;margin:0">Como preparar o mapa antes de importar (passo a passo com o Gemini)</h2>' +
+    '<p class="small dim" style="margin:0.5rem 0 0">Antes de importar, o mapa de referência costuma vir com pontos de ' +
+    "referência, escritas e outras informações que não vão no cartão. Prepare a imagem no Gemini, já nas cores do " +
+    "território (fundo verde e quarteirões laranja), e depois importe aqui para concluir e imprimir:</p>" +
+    '<ol class="steps small">' +
+    "<li>Pegue o <strong>mapa de referência</strong>: a imagem que alguém mandou pelo <strong>WhatsApp</strong>, se estiver " +
+    "aceitável, ou um <strong>print do Google Maps</strong> com os pontos de referência.</li>" +
+    "<li>Abra o <strong>Gemini</strong>, anexe a imagem e cole a instrução abaixo.</li>" +
+    "<li>Baixe a imagem editada e <strong>confira comparando com o original</strong>: nenhuma via pode ter sumido " +
+    "nem ter sido inventada.</li>" +
+    "<li><strong>Importe a imagem editada</strong> neste aplicativo (em <strong>Novo cartão</strong> ou em " +
+    "<strong>Importar e separar elementos</strong>), adicione os pontos de referência <strong>só com nomes</strong>, " +
+    "conclua e imprima/salve.</li>" +
+    "</ol>" +
+    '<label class="field" style="margin-top:0.75rem">Instrução para colar no Gemini' +
+    '<textarea id="gemini-instruction" rows="11" readonly aria-label="Instrução para colar no Gemini">' +
+    esc(GEMINI_INSTRUCTION) + "</textarea></label>" +
+    '<div class="row" style="margin-top:0.75rem">' +
+    '<button type="button" class="btn btn-primary" id="gemini-copy">Copiar instrução para o Gemini</button>' +
+    '<a class="btn btn-accent-outline" href="https://gemini.google.com/" target="_blank" rel="noopener noreferrer" ' +
+    'aria-label="Abrir o Gemini em outra aba">Abrir o Gemini</a>' +
+    "</div>" +
+    '<div id="gemini-status" aria-live="polite"></div>' +
+    "</section>";
+}
+function wireGeminiPanel() {
+  var copyBtn = $("#gemini-copy");
+  var status = $("#gemini-status");
+  if (!copyBtn) return;
+  function showStatus(html) { if (status) status.innerHTML = html; }
+  function copied() {
+    showStatus('<p role="status" class="notice">Instrução copiada ✓ Agora abra o Gemini, anexe a imagem do mapa e cole a instrução.</p>');
+  }
+  function copyManually() {
+    var box = $("#gemini-instruction");
+    if (box) { box.focus(); box.select(); }
+    showStatus('<p role="alert" class="notice notice-warn">Não consegui copiar automaticamente. A instrução está ' +
+      "selecionada na caixa acima: toque e segure nela e escolha <strong>Copiar</strong>.</p>");
+  }
+  copyBtn.addEventListener("click", function () {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(GEMINI_INSTRUCTION).then(copied).catch(copyManually);
+    } else {
+      try {
+        var box = $("#gemini-instruction");
+        box.focus();
+        box.select();
+        if (document.execCommand("copy")) copied(); else copyManually();
+      } catch (e) { copyManually(); }
+    }
+  });
+}
+
 function renderLibrary() {
   var app = $("#app");
   var cards = sortedCards();
@@ -3026,6 +3099,8 @@ function renderLibrary() {
     "</section>" +
 
     drivePanelHtml() +
+
+    geminiPanelHtml() +
 
     '<section class="panel" aria-label="Novo cartão" style="margin-top:1.25rem">' +
     '<h2 style="font-size:1rem;margin:0">Novo cartão</h2>' +
@@ -3125,6 +3200,7 @@ function renderLibrary() {
   renderCardList("");
   wireInstallPanel();
   wireDrivePanel();
+  wireGeminiPanel();
   $("#search").addEventListener("input", function (e) { renderCardList(e.target.value); });
 
   $("#create-btn").addEventListener("click", function () {
