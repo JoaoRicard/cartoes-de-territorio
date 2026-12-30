@@ -508,7 +508,13 @@ function sLabel(id, x, y, text, rotation, size) {
    "Chácara Família Matheus (não..." entra cortada assim mesmo, sem
    completar o parêntese. CCB Bananeira, via Sto. Antônio e Via
    Martim Lutero são as placas de direção das imagens, como nomes
-   acompanhando a via, com a seta de cada placa. Antes das
+   acompanhando a via, com a seta de cada placa. A CCB Bananeira
+   aparece duas vezes, uma em cada imagem e em sentidos opostos —
+   "CCB Bananeira ->" à esquerda e "<- CCB Bananeira" sobre a via
+   escura à direita, perto da Estância Ouro — e as duas permanecem:
+   não é duplicação, cada uma aponta para um lado (correção do João
+   em 30/12/2026; no cartão já salvo a da esquerda entra uma única
+   vez, marca bananalCcbEsquerdaV1, sem apagar a existente). Antes das
    referências, a via mais escura, cortada na borda esquerda da
    área laranja, é estendida/completada para a esquerda seguindo o
    traçado que as imagens mostram (curvando para noroeste, onde
@@ -538,6 +544,7 @@ function bananal8Elements() {
     sRef("bananal8-chacara-do-tatu", 712, 738, 990, 738, "Chácara do Tatu", "start", 29, [900, 728]),
     sRef("bananal8-chacara-familia-matheus", 720, 782, 460, 762, "Chácara Família\nMatheus (não...", "end", 29, [590, 752]),
     sLabel("bananal8-ccb-bananeira", 300, 332, "CCB Bananeira ->", 12, 25),
+    sLabel("bananal8-ccb-bananeira-esquerda", 785, 340, "<- CCB Bananeira", -2, 25),
     sLabel("bananal8-via-sto-antonio", 300, 390, "<- via Sto. Antônio", 12, 25),
     sLabel("bananal8-via-martim-lutero", 845, 392, "Via Martim Lutero ->", -2, 25)
   ];
@@ -788,7 +795,7 @@ var SEED_CARDS = [
       bg: "#cfe8c9", areaColor: "#ffa04e", roadColor: "#111111",
       bananal8: true,
       ref: { x: BANANAL_8_REF.x, y: BANANAL_8_REF.y, w: BANANAL_8_REF.w, h: BANANAL_8_REF.h, opacity: 1, visible: true, mapImage: true, framed: true },
-      workflow: { stage: 2, intensity: 65, mode: "clean", noStyle: true, bananal8: true, bananal8V1: true, bananalToqiV1: true, bananalRefsV1: true }
+      workflow: { stage: 2, intensity: 65, mode: "clean", noStyle: true, bananal8: true, bananal8V1: true, bananalToqiV1: true, bananalRefsV1: true, bananalCcbEsquerdaV1: true }
     }, bananal8Elements())
   }
 ];
@@ -1033,6 +1040,10 @@ var BANANAL_REFS_NOTICE = "Terr. 8 BANANAL atualizado com os pontos de referênc
   "O restante do mapa e as suas edições foram preservados.";
 var BANANAL_TERR8_NOTICE = "Bananal agora é Terr. 8 (pararam no 7): o mesmo cartão, com mapa, " +
   "elementos e edições preservados, sem duplicar.";
+var BANANAL_CCB_ESQUERDA_NOTICE = "Terr. 8 BANANAL atualizado com a referência \"<- CCB Bananeira\" " +
+  "sobre a via escura à direita, perto da Estância Ouro, apontando para o outro lado — ela não " +
+  "duplica a \"CCB Bananeira ->\" já existente: as duas permanecem. O restante do mapa e as suas " +
+  "edições foram preservados.";
 /* Se a biblioteca tiver dois Bananal iniciais (por exemplo, o 9 já
    migrado para 8 e um 8), fica só o atualizado mais recentemente;
    cópias próprias da pessoa (sem seedKey) não são tocadas. */
@@ -1491,11 +1502,18 @@ function fixSavedTerr7Card(card) {
    "Campo Pires de Cima" no mesmo pontinho (o nome só muda de lado
    se ainda estiver na posição inicial). Cartão próprio, com mapa
    próprio, não recebe os pontos. Depois da marca, excluir um
-   ponto não faz nada voltar sozinho. */
+   ponto não faz nada voltar sozinho. (4) A placa "<- CCB Bananeira"
+   da primeira imagem (marca bananalCcbEsquerdaV1), uma única vez no
+   cartão 8 já salvo: ela aponta para o outro lado e não duplica a
+   "CCB Bananeira ->" existente, que permanece como está — a nova só
+   entra se ainda não houver uma igual (pelo id ou pelo texto exato,
+   com a seta). Depois da marca, excluir a placa não faz nada voltar
+   sozinho. */
 var bananalMigrationChanged = false;
 var bananalRenumberedTo8 = false;
 var bananalToqiReplaced = false;
 var bananalRefsAdded = false;
+var bananalCcbEsquerdaAdded = false;
 function fixSavedBananalCard(card) {
   if (!card || !card.data) return card;
   var data = card.data;
@@ -1506,7 +1524,7 @@ function fixSavedBananalCard(card) {
     card.seedKey === "bananal-9" || card.seedKey === "bananal-8" ||
     data.seedKey === "bananal-9" || data.bananal9 === true;
   if (!isBananal) return card;
-  if (data.workflow && data.workflow.bananal8V1 && data.workflow.bananalToqiV1 && data.workflow.bananalRefsV1) return card;
+  if (data.workflow && data.workflow.bananal8V1 && data.workflow.bananalToqiV1 && data.workflow.bananalRefsV1 && data.workflow.bananalCcbEsquerdaV1) return card;
   var isSeed = card.seedKey === "bananal-8" || card.seedKey === "bananal-9" ||
     data.seedKey === "bananal-8" || data.seedKey === "bananal-9" ||
     data.bananal8 === true || data.bananal9 === true;
@@ -1589,6 +1607,14 @@ function fixSavedBananalCard(card) {
         data.elements.forEach(function (cur) {
           if (existing || !cur) return;
           if (cur.id === el.id) { existing = cur; return; }
+          /* As duas placas CCB Bananeira apontam para lados opostos:
+             uma não conta como a outra (a comparação pelo nome, sem a
+             seta, as confundiria) — só o texto exato, com a seta. */
+          if (el.id === "bananal8-ccb-bananeira" ||
+              el.id === "bananal8-ccb-bananeira-esquerda") {
+            if (String(cur.text || "").trim() === el.text) existing = cur;
+            return;
+          }
           var curName = normName(cur.name || cur.text);
           if (elName && curName === elName) existing = cur;
           /* O ponto já existente é o Campo Pires de Cima: não duplica. */
@@ -1611,6 +1637,26 @@ function fixSavedBananalCard(card) {
       if (added) { bananalRefsAdded = true; data.showRefs = true; }
     }
   }
+  /* (4) Placa "<- CCB Bananeira", uma única vez. A "CCB Bananeira ->"
+     existente não é tocada: são indicações em sentidos opostos. */
+  if (!data.workflow.bananalCcbEsquerdaV1) {
+    data.workflow.bananalCcbEsquerdaV1 = true;
+    bananalMigrationChanged = true;
+    var hasBananalMap = IMAGE_FIELDS.some(function (k) { return card[k] === BANANAL_8_MAP; });
+    if ((isSeed || card.isExample || hasBananalMap) && data.ref && data.ref.mapImage) {
+      if (!Array.isArray(data.elements)) data.elements = [];
+      var hasCcbEsquerda = data.elements.some(function (el) {
+        return el && (el.id === "bananal8-ccb-bananeira-esquerda" ||
+          String(el.text || "").trim() === "<- CCB Bananeira");
+      });
+      if (!hasCcbEsquerda) {
+        data.elements.push(sLabel("bananal8-ccb-bananeira-esquerda", 785, 340,
+          "<- CCB Bananeira", -2, 25));
+        bananalCcbEsquerdaAdded = true;
+        data.showRefs = true;
+      }
+    }
+  }
   card.updatedAt = new Date().toISOString();
   return card;
 }
@@ -1622,6 +1668,7 @@ function loadLibrary() {
   bananalRenumberedTo8 = false;
   bananalToqiReplaced = false;
   bananalRefsAdded = false;
+  bananalCcbEsquerdaAdded = false;
   terr7MigrationChanged = false;
   try {
     var raw = localStorage.getItem(LS_KEY);
@@ -1739,6 +1786,7 @@ function loadLibrary() {
     if (bananalRenumberedTo8) trocaNotices.push(BANANAL_TERR8_NOTICE);
     if (bananalToqiReplaced) trocaNotices.push(BANANAL_TOQI_NOTICE);
     if (bananalRefsAdded) trocaNotices.push(BANANAL_REFS_NOTICE);
+    if (bananalCcbEsquerdaAdded) trocaNotices.push(BANANAL_CCB_ESQUERDA_NOTICE);
     if (!library.bananal8SeedV2 || bananalMigrationChanged) {
       if (ensureBananalSeed(true)) trocaNotices.push(BANANAL_NOTICE);
       library.bananal8Seeded = true;
@@ -1749,6 +1797,7 @@ function loadLibrary() {
     bananalRenumberedTo8 = false;
     bananalToqiReplaced = false;
     bananalRefsAdded = false;
+    bananalCcbEsquerdaAdded = false;
     terr7MigrationChanged = false;
     if (trocaNotices.length) setNotice(trocaNotices.join(" "));
   } catch (e) {
@@ -2442,6 +2491,7 @@ function parseImportedLibrary(text) {
   bananalRenumberedTo8 = false;
   bananalToqiReplaced = false;
   bananalRefsAdded = false;
+  bananalCcbEsquerdaAdded = false;
   var cards = dedupeBananalSeedCards(dedupeFradesSeedCards(list.map(function (raw) {
     return normalizeCard(raw, { fromImport: true });
   }).filter(Boolean)));
@@ -2453,6 +2503,8 @@ function parseImportedLibrary(text) {
   bananalToqiReplaced = false;
   cards.bananalRefsAdded = bananalRefsAdded;
   bananalRefsAdded = false;
+  cards.bananalCcbEsquerdaAdded = bananalCcbEsquerdaAdded;
+  bananalCcbEsquerdaAdded = false;
   if (cards.length === 0) throw new Error("vazia");
   return cards;
 }
@@ -4860,6 +4912,10 @@ function showImportConfirmation(imported, opts) {
       if (imported.bananalRefsAdded &&
           selected.some(function (c) { return c.seedKey === "bananal-8"; })) {
         message += " " + BANANAL_REFS_NOTICE;
+      }
+      if (imported.bananalCcbEsquerdaAdded &&
+          selected.some(function (c) { return c.seedKey === "bananal-8"; })) {
+        message += " " + BANANAL_CCB_ESQUERDA_NOTICE;
       }
       if (ensureBananalSeed(mode === "replace")) {
         message += " " + BANANAL_NOTICE;
