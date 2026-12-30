@@ -6,7 +6,7 @@
    de cartões continua no localStorage do navegador, sem ser tocada. */
 "use strict";
 
-var CACHE = "cartoes-territorio-v20";
+var CACHE = "cartoes-territorio-v21";
 var APP_SHELL = [
   "./",
   "./index.html",
