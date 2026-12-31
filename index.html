@@ -5484,9 +5484,9 @@ function renderLibrary() {
 
     (cards.some(function (c) { return c.isExample; })
       ? '<div class="panel row" style="margin-top:1.5rem"><p class="small" style="flex:1;margin:0">' +
-        "Os 9 cartões iniciais seguem os desenhos finais aprovados. Se algum elemento sair do lugar ao testar, " +
+        "Os 10 cartões iniciais seguem os desenhos finais aprovados. Se algum elemento sair do lugar ao testar, " +
         "restaure sem mexer nos seus outros cartões.</p>" +
-        '<button type="button" class="btn btn-accent-outline" id="restore-btn">Restaurar os 9 cartões iniciais</button></div>'
+        '<button type="button" class="btn btn-accent-outline" id="restore-btn">Restaurar os 10 cartões iniciais</button></div>'
       : "") +
 
     '<details class="panel" style="margin-top:2rem"><summary>Como usar — passo a passo</summary>' +
@@ -5652,7 +5652,7 @@ function renderLibrary() {
       updated += 1;
     });
     saveLibrary(true);
-    setNotice(updated > 0 ? "Os 9 cartões iniciais foram restaurados para os desenhos finais aprovados." : "Nenhum cartão inicial para restaurar.");
+    setNotice(updated > 0 ? "Os 10 cartões iniciais foram restaurados para os desenhos finais aprovados." : "Nenhum cartão inicial para restaurar.");
     renderLibrary();
   });
 }
@@ -5669,13 +5669,13 @@ function renderCardList(search) {
     box.innerHTML = '<div class="panel small" style="margin-top:1.5rem"><p style="margin:0">' +
       (library.cards.length === 0 ? "Nenhum cartão ainda." : "Nenhum cartão encontrado nessa busca.") + "</p>" +
       (library.cards.length === 0
-        ? '<button type="button" class="btn btn-accent-outline" id="seed-btn" style="margin-top:0.75rem">Trazer os 9 cartões iniciais</button>'
+        ? '<button type="button" class="btn btn-accent-outline" id="seed-btn" style="margin-top:0.75rem">Trazer os 10 cartões iniciais</button>'
         : "") + "</div>";
     var seedBtn = $("#seed-btn");
     if (seedBtn) seedBtn.addEventListener("click", function () {
       library.cards = makeSeedCards();
       saveLibrary(true);
-      setNotice("Os 9 cartões iniciais foram adicionados.");
+      setNotice("Os 10 cartões iniciais foram adicionados.");
       renderLibrary();
     });
     return;
