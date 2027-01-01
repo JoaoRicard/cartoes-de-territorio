@@ -5088,10 +5088,7 @@ function wireDrivePanel() {
    no Gemini (limpar escritas/pins e deixar nas cores do cartão) antes
    de importar a imagem neste aplicativo. */
 var GEMINI_INSTRUCTION =
-  "A partir da imagem em anexo, conclua a edição desta imagem em três etapas:\n\n" +
-  "1. Remova as escritas, pins e ícones de referência e demarcação em círculo, se houver, e onde houve a remoção, mantenha o fundo usando recursos de preenchimento.\n" +
-  "2. Defina um mapeamento de terras onde encontrar loteamentos e aplique a cor laranja #FCA35D.\n" +
-  "3. Aplique a cor verde #CDE3C9 do fundo.";
+  "Edite a imagem de referência anexada para criar um mapa territorial limpo. Use somente as informações visíveis nessa imagem, não invente nada novo, só siga as instruções. A tarefa é limpar e recolorir o mapa existente, não redesenhar nem completar a região. Preserve o mesmo enquadramento e as mesmas posições, proporções, curvas, cruzamentos e bifurcações das vias visíveis. Não amplie a área mostrada e não prolongue vias. Edite somente o que pode ser visto. Não invente nem complete trechos encobertos pela interface ou por marcações. Represente as vias principais em cinza escuro com contorno cinza claro e as vias secundárias e ramais visíveis em cinza claro. Represente em azul somente os corpos d’água identificáveis, se houver na imagem original senão não invente. Transforme as regiões indicadas pelas marcações da referência em áreas laranja sólido #FCA35D, respeitando sua posição e extensão visíveis. Use contornos limpos, retos ou levemente chanfrados. As áreas laranjas devem ser contínuas, totalmente preenchidas e sem divisões internas inventadas, mas, se houver vias, mantenha sobrepostas ao fundo laranja. Mantenha somente as cores de fundo, as vias e os corpos d’água que realmente aparecem na imagem se houver. Não crie ruas, ramais, lotes, quadras, blocos, casas ou quaisquer estruturas. Quando um limite ou detalhe não estiver claro, não adivinhe nem acrescente informação. Seja fiel a imagem original. Use verde uniforme #CDE3C9 para o fundo e as áreas livres. Remova as linhas coloridas de marcação depois de usá-las como referência, assim como manchas de vegetação, ícones, pins, menus, barras de busca e demais elementos da interface. Remova nomes de estabelecimentos e pontos de interesse.";
 function geminiPanelHtml() {
   return '<section class="panel" id="gemini-panel" aria-label="Como preparar o mapa antes de importar, passo a passo com o Gemini" style="margin-top:1.25rem">' +
     '<h2 style="font-size:1rem;margin:0">Como preparar o mapa antes de importar (passo a passo com o Gemini)</h2>' +
@@ -5109,7 +5106,7 @@ function geminiPanelHtml() {
     "conclua e imprima/salve.</li>" +
     "</ol>" +
     '<label class="field" style="margin-top:0.75rem">Instrução para colar no Gemini' +
-    '<textarea id="gemini-instruction" rows="11" readonly aria-label="Instrução para colar no Gemini">' +
+    '<textarea id="gemini-instruction" rows="16" readonly aria-label="Instrução para colar no Gemini">' +
     esc(GEMINI_INSTRUCTION) + "</textarea></label>" +
     '<div class="row" style="margin-top:0.75rem">' +
     '<button type="button" class="btn btn-primary" id="gemini-copy">Copiar instrução para o Gemini</button>' +
